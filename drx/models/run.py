@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import DateTime, ForeignKey, String, Text
+from sqlalchemy import DateTime, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from drx.storage.database import Base
@@ -25,3 +25,5 @@ class RunRecord(Base):
     final_commit: Mapped[str] = mapped_column(String(64), nullable=False, default="")
     evidence_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
     failure_reason: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    iteration_count: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    subtask_id: Mapped[str | None] = mapped_column(String(64), nullable=True)

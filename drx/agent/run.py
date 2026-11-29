@@ -11,6 +11,7 @@ class AgentRunState(StrEnum):
     TESTING = "testing"
     TEST_PASS = "test_pass"
     TEST_FAIL = "test_fail"
+    ITERATING = "iterating"
     EVIDENCE_COLLECTED = "evidence_collected"
     GATE_PENDING = "gate_pending"
     COMPLETED = "completed"
@@ -42,7 +43,15 @@ RUN_TRANSITIONS: dict[AgentRunState, frozenset[AgentRunState]] = {
         {AgentRunState.EVIDENCE_COLLECTED, AgentRunState.BLOCKED, AgentRunState.FAILED}
     ),
     AgentRunState.TEST_FAIL: frozenset(
-        {AgentRunState.EVIDENCE_COLLECTED, AgentRunState.BLOCKED, AgentRunState.FAILED}
+        {
+            AgentRunState.EVIDENCE_COLLECTED,
+            AgentRunState.ITERATING,
+            AgentRunState.BLOCKED,
+            AgentRunState.FAILED,
+        }
+    ),
+    AgentRunState.ITERATING: frozenset(
+        {AgentRunState.RUNNING, AgentRunState.FAILED, AgentRunState.BLOCKED}
     ),
     AgentRunState.EVIDENCE_COLLECTED: frozenset({AgentRunState.GATE_PENDING}),
     AgentRunState.GATE_PENDING: frozenset(

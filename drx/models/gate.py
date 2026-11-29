@@ -16,3 +16,4 @@ class GateRecord(Base):
     )
     decision: Mapped[str] = mapped_column(String(32), nullable=False)
     reason: Mapped[str] = mapped_column(String(500), nullable=False)
+    subtask_id: Mapped[str | None] = mapped_column(String(64), nullable=True)

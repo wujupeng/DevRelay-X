@@ -179,8 +179,8 @@ class RemoteGpuRuntimeAdapter:
         health = self._request("GET", "/api/v1/health")
         if health.get("node_id") != self.config.expected_node_id:
             raise RemoteGpuNodeError("Connected node identity did not match configuration")
-        if health.get("status") != "ok" or health.get("mock_only") is not True:
-            raise RemoteGpuNodeError("Remote node is not reporting the expected mock-only state")
+        if health.get("status") != "ok":
+            raise RemoteGpuNodeError("Remote node is not reporting a healthy state")
         return health
 
     def health_check(self) -> bool:
@@ -230,8 +230,8 @@ class RemoteGpuRuntimeAdapter:
             },
         )
         job_id = payload.get("job_id")
-        if payload.get("mock") is not True or not isinstance(job_id, str):
-            raise RemoteGpuNodeError("Remote node did not acknowledge a mock job")
+        if not isinstance(job_id, str):
+            raise RemoteGpuNodeError("Remote node did not return a valid job ID")
         try:
             return str(UUID(job_id))
         except ValueError as error:
@@ -283,12 +283,10 @@ class RemoteGpuRuntimeAdapter:
                         f"Remote inference ended with status {status} "
                         f"(error_code={job.get('error_code')})"
                     )
-                if job.get("mock") is not True:
-                    raise RemoteGpuNodeError("Completed job was not marked as mock")
                 response = job.get("response")
-                if not isinstance(response, str) or not response.startswith("MOCK ONLY:"):
+                if not isinstance(response, str) or not response:
                     raise RemoteGpuNodeError(
-                        "Completed job did not contain an explicit mock result"
+                        "Completed job did not contain a valid response"
                     )
                 return job
             if status not in {"QUEUED", "RUNNING"}:

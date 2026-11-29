@@ -37,12 +37,67 @@ class PolicyEngine:
                 frozenset({"G0_ENVIRONMENT", "G1_WORKSPACE", "G2_TASK"}),
             ),
             "git.commit": ("git-commit", frozenset({"G4_TEST"})),
+            "tool.dispatch": (
+                "tool-dispatch",
+                frozenset({"G0_ENVIRONMENT", "G1_WORKSPACE", "G2_TASK"}),
+            ),
+            "tool.file_read": (
+                "tool-file-read",
+                frozenset({"G1_WORKSPACE"}),
+            ),
+            "tool.file_write": (
+                "tool-file-write",
+                frozenset({"G1_WORKSPACE", "G2_TASK"}),
+            ),
+            "tool.file_edit": (
+                "tool-file-edit",
+                frozenset({"G1_WORKSPACE", "G2_TASK"}),
+            ),
+            "tool.bash_exec": (
+                "tool-bash-exec",
+                frozenset({"G1_WORKSPACE", "G3_EXECUTION"}),
+            ),
+            "tool.search": (
+                "tool-search",
+                frozenset({"G1_WORKSPACE"}),
+            ),
+            "iteration.retry": (
+                "iteration-retry",
+                frozenset({"G3_EXECUTION"}),
+            ),
+            "plan.decompose": (
+                "plan-decompose",
+                frozenset({"G2_TASK"}),
+            ),
+            "schedule.dispatch": (
+                "schedule-dispatch",
+                frozenset({"G2_TASK"}),
+            ),
+            "memory.read": (
+                "memory-read",
+                frozenset({"G2_TASK"}),
+            ),
+            "memory.write": (
+                "memory-write",
+                frozenset({"G6_EVIDENCE"}),
+            ),
+            "context.collect": (
+                "context-collect",
+                frozenset({"G1_WORKSPACE", "G2_TASK"}),
+            ),
         }
     )
 
     REGISTERED_ACTIONS = frozenset(ACTION_REQUIREMENTS)
     HIGH_RISK_ACTIONS = frozenset(
-        {"runtime.generate", "workspace.apply_diff", "git.commit"}
+        {
+            "runtime.generate",
+            "workspace.apply_diff",
+            "git.commit",
+            "tool.bash_exec",
+            "tool.file_write",
+            "tool.file_edit",
+        }
     )
     DEFAULT_ALLOWED_ACTIONS = REGISTERED_ACTIONS - HIGH_RISK_ACTIONS
 

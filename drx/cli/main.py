@@ -12,6 +12,7 @@ from sqlalchemy import select
 
 from drx.agent.config import load_config
 from drx.agent.local import LocalCodingAgent
+from drx.policy.engine import PolicyEngine
 from drx.deployment.readiness import ModelMemoryProfile, create_readiness_report
 from drx.hardware import discover_node_hardware
 from drx.models.agent import AgentRecord
@@ -210,12 +211,30 @@ def agent_run(
     task_id: str,
     branch: Annotated[str | None, typer.Option("--branch")] = None,
     config_path: Annotated[Path, typer.Option("--config")] = Path(".drx/config.yaml"),
+    runtime_mode: Annotated[str | None, typer.Option("--runtime")] = None,
+    remote_config_path: Annotated[Path | None, typer.Option("--remote-config")] = None,
+    max_iterations: Annotated[int | None, typer.Option("--max-iterations")] = None,
+    tools: Annotated[str | None, typer.Option("--tools")] = None,
+    memory: Annotated[str | None, typer.Option("--memory")] = None,
 ) -> None:
     """Execute a task in an isolated local workspace."""
     create_database()
     config = load_config(config_path)
+    if runtime_mode is not None:
+        config = config.model_copy(update={"runtime": config.runtime.model_copy(update={"mode": runtime_mode})})
+    if max_iterations is not None:
+        config = config.model_copy(update={"iteration": config.iteration.model_copy(update={"max_iterations": max_iterations, "enabled": True})})
+    if tools is not None:
+        config = config.model_copy(update={"tools": config.tools.model_copy(update={"enabled": tools == "enabled"})})
+    if memory is not None:
+        config = config.model_copy(update={"memory": config.memory.model_copy(update={"enabled": memory == "enabled"})})
     control_root = _control_repository_root()
-    runtime = LocalHTTPRuntime(config.runtime)
+    from drx.runtime.factory import RuntimeFactory
+    remote_config = None
+    if remote_config_path is not None:
+        from drx.runtime.remote_gpu import load_remote_gpu_config
+        remote_config = load_remote_gpu_config(remote_config_path)
+    runtime = RuntimeFactory.create(config.runtime, remote_config=remote_config)
     agent = LocalCodingAgent(
         agent_id=config.agent.id,
         name=config.agent.name,
@@ -227,6 +246,9 @@ def agent_run(
         ),
         allow_local_commit=config.security.allow_local_commit,
         test_config=config.test,
+        policy_engine=PolicyEngine(
+            allowed_actions=PolicyEngine.REGISTERED_ACTIONS
+        ),
     )
     try:
         with SessionLocal() as session:
@@ -257,6 +279,7 @@ def task_create(
     title: str = typer.Option(..., "--title"),
     objective: str = typer.Option(..., "--objective"),
     acceptance_criteria: Annotated[list[str] | None, typer.Option("--acceptance-criterion")] = None,
+    decomposable: Annotated[bool, typer.Option("--decomposable")] = False,
 ) -> None:
     """Create project, requirement, and executable task records."""
     if not acceptance_criteria:
@@ -297,6 +320,7 @@ def task_create(
                 title=title,
                 objective=objective,
                 acceptance_criteria_json=json.dumps(acceptance_criteria),
+                decomposable=decomposable,
             )
         )
         session.commit()
@@ -337,6 +361,70 @@ def run_evidence(run_id: str) -> None:
             raise typer.BadParameter(f"evidence not found for run: {run_id}")
         payload = json.loads(record.metadata_json)
     typer.echo(json.dumps(payload, indent=2))
+
+
+@run_app.command("merge")
+def run_merge(run_id: str) -> None:
+    """Merge a completed run's workspace commit back into the source repository."""
+    create_database()
+    with SessionLocal() as session:
+        record = session.get(RunRecord, run_id)
+        if record is None:
+            raise typer.BadParameter(f"unknown run: {run_id}")
+        if record.status != "completed":
+            raise typer.BadParameter(f"run is not completed: {record.status}")
+        if not record.final_commit:
+            raise typer.BadParameter("run has no final commit")
+        if not record.workspace:
+            raise typer.BadParameter("run has no workspace path")
+
+        task = session.get(TaskRecord, record.task_id)
+        if task is None:
+            raise typer.BadParameter(f"task not found: {record.task_id}")
+        requirement = session.get(RequirementRecord, task.requirement_id)
+        if requirement is None:
+            raise typer.BadParameter(f"requirement not found: {task.requirement_id}")
+        project = session.get(ProjectRecord, requirement.project_id)
+        if project is None:
+            raise typer.BadParameter(f"project not found: {requirement.project_id}")
+
+        target_repo = Path(project.repository).resolve()
+        workspace_repo = Path(record.workspace).resolve()
+        final_commit = record.final_commit
+
+    if not target_repo.is_dir():
+        raise typer.BadParameter(f"target repository not found: {target_repo}")
+
+    fetch_result = subprocess.run(
+        ["git", "fetch", str(workspace_repo), final_commit],
+        cwd=target_repo,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    if fetch_result.returncode:
+        typer.echo(f"git fetch failed: {fetch_result.stderr}", err=True)
+        raise typer.Exit(code=1)
+
+    merge_result = subprocess.run(
+        ["git", "merge", "FETCH_HEAD", "--no-edit", "--no-ff"],
+        cwd=target_repo,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    if merge_result.returncode:
+        typer.echo(f"git merge failed: {merge_result.stderr}", err=True)
+        raise typer.Exit(code=1)
+
+    typer.echo(json.dumps({
+        "run_id": run_id,
+        "merged_commit": final_commit,
+        "target_repository": str(target_repo),
+        "merge_output": merge_result.stdout.strip(),
+    }, indent=2))
 
 
 @gate_app.command("show")

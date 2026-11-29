@@ -1,4 +1,4 @@
-from sqlalchemy import ForeignKey, String, Text
+from sqlalchemy import Boolean, ForeignKey, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, validates
 
 from drx.core.task import (
@@ -20,6 +20,7 @@ class TaskRecord(Base):
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="created")
     objective: Mapped[str] = mapped_column(Text, nullable=False, default="")
     acceptance_criteria_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    decomposable: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="0")
 
     @validates("status")
     def validate_status(self, _key: str, value: str) -> str:

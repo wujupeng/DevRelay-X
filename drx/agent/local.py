@@ -10,7 +10,9 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from drx.agent.capabilities import AgentCapabilities, AgentCapability
-from drx.agent.config import TestConfig
+from drx.agent.config import IterationConfig, TestConfig
+from drx.agent.feedback import FailureFeedbackBuilder
+from drx.agent.iteration import IterationLoop
 from drx.agent.run import AgentRun, AgentRunResult, AgentRunState
 from drx.core.gate import GateDecision, GateEngine, GateStatus
 from drx.core.task import Task, TaskStatus, transition_task
@@ -58,6 +60,7 @@ class LocalCodingAgent:
         test_config: TestConfig | None = None,
         policy_engine: PolicyEngine | None = None,
         allow_local_commit: bool = True,
+        iteration_config: IterationConfig | None = None,
     ) -> None:
         self.agent_id = agent_id
         self.name = name
@@ -69,6 +72,8 @@ class LocalCodingAgent:
         self.gate_engine = GateEngine(self.evidence_verifier)
         self.policy_engine = policy_engine or PolicyEngine()
         self.allow_local_commit = allow_local_commit
+        self.iteration_config = iteration_config or IterationConfig()
+        self.feedback_builder = FailureFeedbackBuilder()
 
     def identify(self) -> dict[str, str]:
         return {"id": self.agent_id, "name": self.name, "type": "local-coding-agent"}
@@ -295,7 +300,10 @@ class LocalCodingAgent:
             collector = GitEvidenceCollector(workspace.repository)
             try:
                 self._authorize("workspace.apply_diff", "G3_EXECUTION", checks)
-                collector.apply_patch(patch)
+                if "===FILE:" in patch or "===INSERT:" in patch:
+                    collector.write_files(patch)
+                else:
+                    collector.apply_patch(patch)
                 self._authorize("git.collect_evidence", "G5_GIT", checks)
                 git_evidence = collector.collect(workspace.initial_head)
             except PermissionError as error:
@@ -305,7 +313,7 @@ class LocalCodingAgent:
                 ) from error
             except (RuntimeError, ValueError, subprocess.SubprocessError) as error:
                 raise AgentRunFailure(
-                    f"runtime did not produce an applicable unified diff: {error}",
+                    f"runtime did not produce applicable file content or diff: {error}",
                     gate_id="G3_EXECUTION",
                 ) from error
 
@@ -370,6 +378,43 @@ class LocalCodingAgent:
                         gate_id="G4_TEST",
                         state=AgentRunState.FAILED,
                     )
+            if not test_result.passed and self.iteration_config.enabled:
+                test_result, git_evidence = self._iterate_to_pass(
+                    session=session,
+                    agent_run=agent_run,
+                    run_record=run_record,
+                    checks=checks,
+                    workspace=workspace,
+                    collector=collector,
+                    initial_prompt=prompt,
+                    test_result=test_result,
+                    git_evidence=git_evidence,
+                    run_id=run_id,
+                )
+                if test_result.passed and git_evidence is not None:
+                    try:
+                        self._authorize("git.collect_evidence", "G5_GIT", checks)
+                        post_test_git = collector.collect(workspace.initial_head)
+                    except (RuntimeError, subprocess.SubprocessError) as error:
+                        raise AgentRunFailure(
+                            "Git evidence could not be collected after tests",
+                            gate_id="G5_GIT",
+                            state=AgentRunState.FAILED,
+                        ) from error
+                    if (
+                        post_test_git.final_head != git_evidence.final_head
+                        or post_test_git.branch != git_evidence.branch
+                        or post_test_git.changed_files != git_evidence.changed_files
+                        or post_test_git.diff != git_evidence.diff
+                    ):
+                        git_evidence = post_test_git
+                        checks["G4_TEST"] = None
+                        raise AgentRunFailure(
+                            "workspace changed during test execution; test results cannot "
+                            "be bound to the committed diff",
+                            gate_id="G4_TEST",
+                            state=AgentRunState.FAILED,
+                        )
             if not test_result.passed:
                 task = transition_task(task, TaskStatus.FAIL)
                 task_record.status = task.status.value
@@ -581,6 +626,108 @@ class LocalCodingAgent:
             )
         session.commit()
         return AgentRunResult(run_id, agent_run.state, gate_decision.value, evidence_data)
+
+    def _iterate_to_pass(
+        self,
+        *,
+        session: Session,
+        agent_run: AgentRun,
+        run_record: RunRecord,
+        checks: dict[str, bool | None | GateStatus],
+        workspace: Workspace,
+        collector: GitEvidenceCollector,
+        initial_prompt: str,
+        test_result: TestEvidence,
+        git_evidence: GitEvidence | None,
+        run_id: str,
+    ) -> tuple[TestEvidence, GitEvidence | None]:
+        iteration_loop = IterationLoop(run_id, self.iteration_config)
+        while not test_result.passed and iteration_loop.should_continue():
+            iteration_loop.increment()
+            self._authorize("iteration.retry", "G3_EXECUTION", checks)
+            self._transition_run(
+                session, agent_run, run_record, AgentRunState.ITERATING
+            )
+            feedback = self.feedback_builder.build(
+                failed_tests_output=test_result.stdout + "\n" + test_result.stderr,
+                current_diff=git_evidence.diff if git_evidence else "",
+                iteration_index=iteration_loop.iteration_count,
+            )
+            combined_prompt = initial_prompt + "\n" + feedback
+            collector.reset_to(workspace.initial_head)
+            self._transition_run(
+                session, agent_run, run_record, AgentRunState.RUNNING
+            )
+            try:
+                patch = self.runtime.generate(combined_prompt)
+            except (httpx.HTTPError, RuntimeError, ValueError) as error:
+                for record in iteration_loop.records:
+                    session.add(record)
+                run_record.iteration_count = iteration_loop.iteration_count
+                session.commit()
+                raise AgentRunFailure(
+                    f"iteration {iteration_loop.iteration_count} runtime failed: {error}",
+                    gate_id="G3_EXECUTION",
+                    state=AgentRunState.FAILED,
+                ) from error
+            try:
+                if "===FILE:" in patch or "===INSERT:" in patch:
+                    collector.write_files(patch)
+                else:
+                    collector.apply_patch(patch)
+                git_evidence = collector.collect(workspace.initial_head)
+            except (
+                PermissionError,
+                RuntimeError,
+                ValueError,
+                subprocess.SubprocessError,
+            ):
+                iteration_loop.record(combined_prompt, outcome="apply_error")
+                run_record.iteration_count = iteration_loop.iteration_count
+                session.commit()
+                continue
+            checks["G3_EXECUTION"] = bool(git_evidence.diff.strip())
+            self._transition_run(
+                session, agent_run, run_record, AgentRunState.CHANGED
+            )
+            self._transition_run(
+                session, agent_run, run_record, AgentRunState.TESTING
+            )
+            try:
+                test_result = self.test_runner.run(workspace.repository)
+            except (
+                OSError,
+                RuntimeError,
+                subprocess.SubprocessError,
+            ) as error:
+                for record in iteration_loop.records:
+                    session.add(record)
+                run_record.iteration_count = iteration_loop.iteration_count
+                session.commit()
+                raise AgentRunFailure(
+                    f"iteration {iteration_loop.iteration_count} test execution failed: {error}",
+                    gate_id="G4_TEST",
+                    state=AgentRunState.FAILED,
+                ) from error
+            checks["G4_TEST"] = test_result.passed
+            test_state = (
+                AgentRunState.TEST_PASS
+                if test_result.passed
+                else AgentRunState.TEST_FAIL
+            )
+            self._transition_run(session, agent_run, run_record, test_state)
+            iteration_loop.record(
+                combined_prompt,
+                test_result_ref=(
+                    test_result.command[0] if test_result.command else ""
+                ),
+                outcome="pass" if test_result.passed else "fail",
+            )
+            for record in iteration_loop.records:
+                session.add(record)
+            run_record.iteration_count = iteration_loop.iteration_count
+            session.commit()
+        return test_result, git_evidence
 
     def collect_changes(self, workspace: Workspace) -> GitEvidence:
         return GitEvidenceCollector(workspace.repository).collect(workspace.initial_head)

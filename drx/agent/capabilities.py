@@ -11,6 +11,18 @@ REGISTERED_CAPABILITIES = frozenset(
         "test-execution",
         "git-evidence",
         "git-commit",
+        "tool-dispatch",
+        "tool-file-read",
+        "tool-file-write",
+        "tool-file-edit",
+        "tool-bash-exec",
+        "tool-search",
+        "iteration-retry",
+        "plan-decompose",
+        "schedule-dispatch",
+        "memory-read",
+        "memory-write",
+        "context-collect",
     }
 )
 

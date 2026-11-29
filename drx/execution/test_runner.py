@@ -8,6 +8,7 @@ from pathlib import Path
 
 from drx.agent.config import TestConfig
 from drx.evidence.test import TestEvidence
+from drx.testing.runner import MultiLanguageTestRunner
 
 TestResult = TestEvidence
 
@@ -17,6 +18,7 @@ class TestRunner:
 
     def __init__(self, config: TestConfig | None = None) -> None:
         self.config = config or TestConfig()
+        self._multi = MultiLanguageTestRunner(self.config)
 
     def detect_framework(self, workspace: str | Path) -> str | None:
         root = Path(workspace)
@@ -128,3 +130,6 @@ class TestRunner:
         if isinstance(value, bytes):
             return value.decode(errors="replace")
         return value or ""
+    def run_all(self, workspace: str | Path) -> list:
+        """Delegate to MultiLanguageTestRunner for multi-framework support."""
+        return self._multi.run(workspace)

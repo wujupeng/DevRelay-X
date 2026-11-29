@@ -24,3 +24,4 @@ class EvidenceRecord(Base):
     approval_signature: Mapped[str] = mapped_column(
         String(64), nullable=False, default=""
     )
+    subtask_id: Mapped[str | None] = mapped_column(String(64), nullable=True)

@@ -44,17 +44,97 @@ class GitEvidenceCollector:
             commit_created=initial_head != final_head,
         )
 
+    def reset_to(self, commit: str) -> None:
+        self._run("reset", "--hard", commit)
+        self._run("clean", "-fd")
+
+    def write_files(self, output: str) -> list[str]:
+        """Parse ===FILE:...=== and ===INSERT:...=== blocks; write/insert files."""
+        self._run("config", "core.autocrlf", "false")
+        output = output.replace("\r\n", "\n").replace("\r", "\n")
+        lines = output.splitlines()
+        files: list[tuple[str, str]] = []
+        inserts: list[tuple[str, str, str]] = []
+        i = 0
+        while i < len(lines):
+            line = lines[i]
+            if line.startswith("===FILE:") and line.rstrip().endswith("==="):
+                path = line[len("===FILE:"):].rstrip()[:-3].strip()
+                i += 1
+                content_lines: list[str] = []
+                while i < len(lines) and lines[i].strip() != "===ENDFILE===":
+                    content_lines.append(lines[i])
+                    i += 1
+                files.append((path, "\n".join(content_lines) + "\n"))
+                i += 1
+            elif line.startswith("===INSERT:") and line.rstrip().endswith("==="):
+                path = line[len("===INSERT:"):].rstrip()[:-3].strip()
+                i += 1
+                after_marker = ""
+                content_lines: list[str] = []
+                if i < len(lines) and lines[i].startswith("AFTER:"):
+                    after_marker = lines[i][len("AFTER:"):].strip()
+                    i += 1
+                while i < len(lines) and lines[i].strip() != "===ENDINSERT===":
+                    content_lines.append(lines[i])
+                    i += 1
+                inserts.append((path, after_marker, "\n".join(content_lines) + "\n"))
+                i += 1
+            else:
+                i += 1
+        if not files and not inserts:
+            raise ValueError("no ===FILE:...=== or ===INSERT:...=== blocks found in runtime output")
+        written: list[str] = []
+        for raw_path, content in files:
+            self._validate_path(raw_path)
+            path = self.repository / raw_path
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(content.encode("utf-8"))
+            written.append(raw_path)
+        for raw_path, after_marker, content in inserts:
+            self._validate_path(raw_path)
+            path = self.repository / raw_path
+            if not path.is_file():
+                raise ValueError(f"cannot insert into non-existent file: {raw_path}")
+            existing = path.read_text(encoding="utf-8")
+            existing_lines = existing.splitlines(keepends=True)
+            insert_idx = len(existing_lines)
+            if after_marker:
+                for idx, el in enumerate(existing_lines):
+                    if after_marker in el:
+                        insert_idx = idx + 1
+                        break
+            new_content = "".join(existing_lines[:insert_idx]) + content + "".join(existing_lines[insert_idx:])
+            path.write_bytes(new_content.encode("utf-8"))
+            written.append(raw_path)
+        return written
+
     def apply_patch(self, patch: str) -> None:
         patch = patch.replace("\r\n", "\n").replace("\r", "\n")
         lines = patch.strip().splitlines()
-        if (
-            len(lines) >= 3
-            and lines[0].strip().lower() == "```diff"
-            and lines[-1].strip() == "```"
-        ):
-            patch = "\n".join(lines[1:-1]).strip() + "\n"
+        while lines and lines[0].strip().startswith("```"):
+            if lines[-1].strip() == "```":
+                lines = lines[1:-1]
+                break
+            lines = lines[1:]
+        patch = "\n".join(lines).strip() + "\n"
         if not patch.startswith(("diff --git ", "--- ")):
-            raise ValueError("runtime output is not a unified Git diff")
+            for i, line in enumerate(lines):
+                if line.startswith(("diff --git ", "--- ")):
+                    patch = "\n".join(lines[i:]).strip() + "\n"
+                    break
+            else:
+                raise ValueError("runtime output is not a unified Git diff")
+        patch = "\n".join(
+            line for line in patch.splitlines()
+            if not line.strip().startswith("```")
+        ) + "\n"
+        patch = patch.replace("--- dev/null", "--- /dev/null").replace("+++ dev/null", "+++ /dev/null")
+        patch = patch.replace("--- a/dev/null", "--- /dev/null").replace("+++ a/dev/null", "+++ /dev/null")
+        patch = patch.replace("--- b/dev/null", "--- /dev/null").replace("+++ b/dev/null", "+++ /dev/null")
+        if "new file mode" not in patch:
+            patch = patch.replace("--- /dev/null\n", "new file mode 100644\n--- /dev/null\n")
+        patch = self._fix_hunk_counts(patch)
         for line in patch.splitlines():
             if line.startswith(("rename from ", "rename to ", "copy from ", "copy to ")):
                 raise PermissionError("file renames and copies are not permitted in model diffs")
@@ -74,10 +154,47 @@ class GitEvidenceCollector:
             if raw_path == "/dev/null":
                 continue
             self._validate_path(raw_path)
+
         self._run_input(
             ["apply", "--recount", "--ignore-whitespace", "--check", "--"], patch
         )
         self._run_input(["apply", "--recount", "--ignore-whitespace", "--"], patch)
+
+    @staticmethod
+    def _fix_hunk_counts(patch: str) -> str:
+        import re as _re
+        lines = patch.splitlines(keepends=True)
+        result: list[str] = []
+        i = 0
+        while i < len(lines):
+            line = lines[i]
+            if line.startswith("@@"):
+                old_count = 0
+                new_count = 0
+                j = i + 1
+                while j < len(lines) and not lines[j].startswith(
+                    ("@@", "diff --git ", "--- ", "+++ ")
+                ):
+                    body = lines[j]
+                    if body.startswith("+"):
+                        new_count += 1
+                    elif body.startswith("-"):
+                        old_count += 1
+                    else:
+                        old_count += 1
+                        new_count += 1
+                    j += 1
+                fixed = _re.sub(
+                    r"@@ -(\d+),\d+ \+(\d+),\d+ @@",
+                    lambda m: f"@@ -{m.group(1)},{old_count} +{m.group(2)},{new_count} @@",
+                    line.rstrip("\r\n"),
+                )
+                result.append(fixed + "\n")
+                i += 1
+            else:
+                result.append(line)
+                i += 1
+        return "".join(result)
 
     def _validate_path(self, raw_path: str) -> None:
         if raw_path.startswith('"'):

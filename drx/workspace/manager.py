@@ -117,7 +117,7 @@ class WorkspaceManager:
             raise WorkspaceError("workspace repository is unavailable")
         return workspace
 
-    def collect_context(self, workspace: Workspace, *, max_chars: int = 50000) -> str:
+    def collect_context(self, workspace: Workspace, *, max_chars: int = 12000) -> str:
         result = subprocess.run(
             ["git", "ls-files", "-z"],
             cwd=workspace.repository,
@@ -152,9 +152,9 @@ class WorkspaceManager:
             ".yml",
         }
         protected_names = {"id_rsa", "id_ed25519"}
-        sections: list[str] = []
-        used_chars = 0
         root = workspace.repository.resolve()
+
+        valid_files: list[Path] = []
         for raw_path in sorted(result.stdout.split("\0")):
             if not raw_path:
                 continue
@@ -187,17 +187,29 @@ class WorkspaceManager:
                 resolved_path.relative_to(root)
             except ValueError:
                 continue
-            if file_path.stat().st_size > max_chars:
+            valid_files.append(relative)
+
+        tree_lines = "\n".join(f"  {p.as_posix()}" for p in valid_files)
+        tree_header = f"Repository file tree ({len(valid_files)} files):\n{tree_lines}"
+        content_budget = max_chars - len(tree_header) - 4
+        if content_budget < 1000:
+            content_budget = 1000
+
+        sections: list[str] = []
+        used_chars = 0
+        for relative in valid_files:
+            file_path = workspace.repository / relative
+            if file_path.stat().st_size > content_budget:
                 continue
             content = redact_secrets(
                 file_path.read_text(encoding="utf-8", errors="replace")
             )
             section = f"### {relative.as_posix()}\n```text\n{content}\n```"
-            if used_chars + len(section) > max_chars:
+            if used_chars + len(section) > content_budget:
                 break
             sections.append(section)
             used_chars += len(section)
-        return "\n\n".join(sections)
+        return tree_header + "\n\n" + "\n\n".join(sections)
 
     def cleanup(self, path: str | Path, workspace_id: str) -> None:
         target = Path(path)

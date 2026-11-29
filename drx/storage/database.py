@@ -27,14 +27,19 @@ def create_database(bind: Engine = engine) -> None:
     # Register every SQLAlchemy model before creating tables.
     for module_name in (
         "agent",
+        "audit",
         "evidence",
         "gate",
+        "iteration",
+        "memory",
         "node",
         "project",
         "relay",
         "requirement",
         "run",
+        "subtask",
         "task",
+        "tool_call",
     ):
         __import__(f"drx.models.{module_name}")
 
@@ -49,6 +54,7 @@ def _upgrade_existing_database(bind: Engine) -> None:
         "tasks": {
             "objective": "TEXT NOT NULL DEFAULT ''",
             "acceptance_criteria_json": "TEXT NOT NULL DEFAULT '[]'",
+            "decomposable": "BOOLEAN NOT NULL DEFAULT 0",
         },
         "runs": {
             "runtime_id": "VARCHAR(200) NOT NULL DEFAULT ''",
@@ -59,13 +65,16 @@ def _upgrade_existing_database(bind: Engine) -> None:
             "final_commit": "VARCHAR(64) NOT NULL DEFAULT ''",
             "evidence_json": "TEXT NOT NULL DEFAULT '{}'",
             "failure_reason": "TEXT NOT NULL DEFAULT ''",
+            "iteration_count": "INTEGER NOT NULL DEFAULT 0",
+            "subtask_id": "VARCHAR(64)",
         },
         "evidence": {
             "run_id": "VARCHAR(64)",
             "verification_digest": "VARCHAR(64) NOT NULL DEFAULT ''",
             "approval_signature": "VARCHAR(64) NOT NULL DEFAULT ''",
+            "subtask_id": "VARCHAR(64)",
         },
-        "gate_decisions": {"run_id": "VARCHAR(64)"},
+        "gate_decisions": {"run_id": "VARCHAR(64)", "subtask_id": "VARCHAR(64)"},
     }
     with bind.begin() as connection:
         existing_tables = set(inspect(bind).get_table_names())
@@ -308,6 +317,38 @@ def _create_task_status_trigger(bind: Engine) -> None:
                 END
                 """
         )
+        for append_only_table in (
+            "iterations",
+            "tool_calls",
+            "audit_records",
+            "memories",
+        ):
+            connection.exec_driver_sql(
+                f"DROP TRIGGER IF EXISTS reject_{append_only_table}_updates"
+            )
+            connection.exec_driver_sql(
+                f"""
+                CREATE TRIGGER reject_{append_only_table}_updates
+                BEFORE UPDATE ON {append_only_table}
+                FOR EACH ROW
+                BEGIN
+                    SELECT RAISE(ABORT, '{append_only_table} is append-only');
+                END
+                """
+            )
+            connection.exec_driver_sql(
+                f"DROP TRIGGER IF EXISTS reject_{append_only_table}_deletes"
+            )
+            connection.exec_driver_sql(
+                f"""
+                CREATE TRIGGER reject_{append_only_table}_deletes
+                BEFORE DELETE ON {append_only_table}
+                FOR EACH ROW
+                BEGIN
+                    SELECT RAISE(ABORT, '{append_only_table} is append-only');
+                END
+                """
+            )
 
 
 @contextmanager

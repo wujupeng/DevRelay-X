@@ -5,6 +5,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from drx.runtime.config import RuntimeConfig
+from drx.runtime.types import GenerationResult, Message, ToolCall
 
 
 class LocalHTTPRuntime:
@@ -21,7 +22,7 @@ class LocalHTTPRuntime:
         return {"type": self.config.type, "model": self.config.model}
 
     def capabilities(self) -> list[str]:
-        return ["text-generation", "streaming"]
+        return ["text-generation", "streaming", "function-calling"]
 
     def health_check(self) -> bool:
         endpoint = urlsplit(self.config.endpoint)
@@ -31,14 +32,42 @@ class LocalHTTPRuntime:
             return False
         return response.status_code < 500
 
-    def _request_body(self, prompt: str, *, stream: bool = False) -> dict[str, Any]:
-        return {
+    def _request_body(
+        self,
+        prompt: str,
+        *,
+        stream: bool = False,
+        tools: list[dict] | None = None,
+        history: list[Message] | None = None,
+    ) -> dict[str, Any]:
+        messages: list[dict[str, Any]] = []
+        if history:
+            for msg in history:
+                entry: dict[str, Any] = {"role": msg.role, "content": msg.content}
+                if msg.tool_calls:
+                    entry["tool_calls"] = [
+                        {
+                            "id": tc.id,
+                            "type": "function",
+                            "function": {"name": tc.name, "arguments": tc.arguments},
+                        }
+                        for tc in msg.tool_calls
+                    ]
+                if msg.tool_call_id:
+                    entry["tool_call_id"] = msg.tool_call_id
+                messages.append(entry)
+        messages.append({"role": "user", "content": prompt})
+        body: dict[str, Any] = {
             "model": self.config.model,
-            "messages": [{"role": "user", "content": prompt}],
+            "messages": messages,
             "temperature": self.config.temperature,
             "max_tokens": self.config.max_tokens,
             "stream": stream,
         }
+        body["options"] = {"num_ctx": 8192}
+        if tools:
+            body["tools"] = tools
+        return body
 
     def generate(self, prompt: str) -> str:
         response = self._client.post(
@@ -53,6 +82,48 @@ class LocalHTTPRuntime:
         if not isinstance(content, str) or not content:
             raise ValueError("runtime returned an empty completion")
         return content
+
+    def generate_with_tools(
+        self,
+        prompt: str,
+        tools: list[dict] | None = None,
+        *,
+        history: list[Message] | None = None,
+    ) -> GenerationResult:
+        if not tools:
+            return GenerationResult(content=self.generate(prompt))
+        response = self._client.post(
+            self.config.endpoint,
+            json=self._request_body(prompt, tools=tools, history=history),
+        )
+        response.raise_for_status()
+        payload = response.json()
+        try:
+            choice = payload["choices"][0]
+            message = choice["message"]
+            content = message.get("content") or ""
+            finish_reason = choice.get("finish_reason", "stop")
+            raw_tool_calls = message.get("tool_calls") or []
+        except (KeyError, IndexError, TypeError) as error:
+            raise ValueError("runtime returned an invalid completion response") from error
+        tool_calls: list[ToolCall] = []
+        for raw in raw_tool_calls:
+            try:
+                func = raw["function"]
+                tool_calls.append(
+                    ToolCall(
+                        id=raw.get("id", ""),
+                        name=func.get("name", ""),
+                        arguments=func.get("arguments", ""),
+                    )
+                )
+            except (KeyError, TypeError):
+                continue
+        return GenerationResult(
+            content=content,
+            tool_calls=tuple(tool_calls),
+            finish_reason=finish_reason,
+        )
 
     def stream(self, prompt: str) -> Iterator[str]:
         with self._client.stream(

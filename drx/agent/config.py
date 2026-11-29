@@ -19,7 +19,7 @@ class TestConfig(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    framework: Literal["auto", "pytest", "unittest"] = "auto"
+    framework: Literal["auto", "pytest", "unittest", "go", "npm", "cargo", "mvn", "ctest"] = "auto"
     timeout_seconds: int = Field(default=600, gt=0, le=7200)
 
 
@@ -37,6 +37,43 @@ class AgentConfig(BaseModel):
     name: str
 
 
+class IterationConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = False
+    max_iterations: int = Field(default=10, gt=0, le=50)
+    runtime_retry: int = Field(default=3, gt=0, le=10)
+
+
+class ToolsConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = False
+    bash_timeout_seconds: int = Field(default=30, gt=0, le=600)
+
+
+class ContextConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    chunk_size: int = Field(default=8000, gt=0, le=65536)
+    window_budget_ratio: float = Field(default=0.7, gt=0, le=1)
+    strategy: Literal["full", "retrieval", "summary"] = "retrieval"
+
+
+class SchedulerConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = False
+    max_parallel: int = Field(default=4, gt=0, le=16)
+
+
+class MemoryConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = False
+    budget_chars: int = Field(default=4000, gt=0, le=65536)
+
+
 class AppConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -45,6 +82,11 @@ class AppConfig(BaseModel):
     workspace: WorkspaceConfig = Field(default_factory=WorkspaceConfig)
     test: TestConfig = Field(default_factory=TestConfig)
     security: SecurityConfig = Field(default_factory=SecurityConfig)
+    iteration: IterationConfig = Field(default_factory=IterationConfig)
+    tools: ToolsConfig = Field(default_factory=ToolsConfig)
+    context: ContextConfig = Field(default_factory=ContextConfig)
+    scheduler: SchedulerConfig = Field(default_factory=SchedulerConfig)
+    memory: MemoryConfig = Field(default_factory=MemoryConfig)
 
 
 def load_config(path: str | Path = ".drx/config.yaml") -> AppConfig:

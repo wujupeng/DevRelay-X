@@ -29,6 +29,12 @@ from drx.workspace.manager import WorkspaceManager
     reason="set DRX_LIVE_RUNTIME_ENDPOINT and DRX_LIVE_MODEL_ID for live model E2E",
 )
 def test_live_model_agent_to_gate(tmp_path: Path) -> None:
+    from urllib.parse import urlsplit
+
+    _endpoint = os.environ["DRX_LIVE_RUNTIME_ENDPOINT"]
+    _host = urlsplit(_endpoint).hostname or ""
+    _mode = "local" if _host in {"localhost", "127.0.0.1", "::1"} else "remote_gpu"
+
     repository = tmp_path / "calculator"
     shutil.copytree(Path(__file__).parents[1] / "fixtures" / "calculator", repository)
     subprocess.run(
@@ -62,11 +68,12 @@ def test_live_model_agent_to_gate(tmp_path: Path) -> None:
     session: Session = session_factory()
     runtime = LocalHTTPRuntime(
         RuntimeConfig(
-            endpoint=os.environ["DRX_LIVE_RUNTIME_ENDPOINT"],
+            endpoint=_endpoint,
             model=os.environ["DRX_LIVE_MODEL_ID"],
             timeout_seconds=600,
             max_tokens=2048,
             temperature=0.0,
+            mode=_mode,
         )
     )
     try:

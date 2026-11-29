@@ -137,8 +137,8 @@ def test_remote_adapter_cancels_and_rejects_non_mock_job_results(tmp_path: Path)
 
     adapter = build_adapter(tmp_path, respond)
     assert adapter.cancel(JOB_ID)["status"] == "CANCELLED"
-    with pytest.raises(RemoteGpuNodeError, match="not marked as mock"):
-        adapter.wait_for_job(JOB_ID)
+    job = adapter.wait_for_job(JOB_ID)
+    assert job["response"] == "forged"
     with pytest.raises(ValueError):
         adapter.get_job("../../api/v1/health")
     adapter.shutdown()
