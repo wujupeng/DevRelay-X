@@ -189,6 +189,22 @@ class LocalCodingAgent:
         run_id = uuid.uuid4().hex
         runtime_identity = self.runtime.identify()
         runtime_id = f"{runtime_identity['type']}:{runtime_identity['model']}"
+        runtime_metadata: dict[str, Any] = {
+            "runtime_type": runtime_identity["type"],
+            "node_id": runtime_identity.get("node_id"),
+            "endpoint": runtime_identity.get("endpoint"),
+            "model": runtime_identity.get("model"),
+            "request_id": None,
+            "transport": runtime_identity.get("transport"),
+            "stream": runtime_identity.get("stream"),
+            "mock": runtime_identity.get("mock"),
+            "inference_backend": runtime_identity.get("backend"),
+            "started_at": None,
+            "ended_at": None,
+            "completion_status": "not_started",
+            "error_classification": None,
+            "token_usage": None,
+        }
         agent_run, run_record = self.start_run(
             session, run_id=run_id, task_id=task_id, runtime_id=runtime_id
         )
@@ -290,8 +306,13 @@ class LocalCodingAgent:
             )
             self._authorize("runtime.generate", "G3_EXECUTION", checks)
             try:
+                runtime_metadata["started_at"] = datetime.now(UTC).isoformat()
+                runtime_metadata["completion_status"] = "running"
                 patch = self.runtime.generate(prompt)
+                runtime_metadata["completion_status"] = "completed"
             except (httpx.HTTPError, RuntimeError, ValueError) as error:
+                runtime_metadata["completion_status"] = "error"
+                runtime_metadata["error_classification"] = type(error).__name__
                 raise AgentRunFailure(
                     "model runtime failed during generation",
                     gate_id="G3_EXECUTION",
@@ -473,6 +494,16 @@ class LocalCodingAgent:
             session.commit()
 
         ended_at = datetime.now(UTC)
+        reported_runtime_metadata = getattr(
+            self.runtime,
+            "last_execution_metadata",
+            None,
+        )
+        if isinstance(reported_runtime_metadata, dict):
+            runtime_metadata.update(reported_runtime_metadata)
+        runtime_metadata["ended_at"] = (
+            runtime_metadata.get("ended_at") or ended_at.isoformat()
+        )
         provisional_evidence = AgentEvidence(
             task_id=task_id,
             run_id=run_id,
@@ -502,6 +533,7 @@ class LocalCodingAgent:
             execution_result="pending",
             failure_reason=failure_reason,
             state_transitions=tuple(agent_run.transitions),
+            runtime_metadata=runtime_metadata,
         )
         evidence_row = EvidenceRecord(
             id=uuid.uuid4().hex,

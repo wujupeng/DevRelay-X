@@ -1,10 +1,14 @@
 import difflib
 import json
+import secrets
 import shutil
 import subprocess
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from pathlib import Path
+from unittest.mock import Mock
 
+import httpx
 import pytest
 from sqlalchemy import create_engine, select, text
 from sqlalchemy.exc import IntegrityError
@@ -22,6 +26,8 @@ from drx.models.requirement import RequirementRecord
 from drx.models.run import RunRecord
 from drx.models.task import TaskRecord
 from drx.policy.engine import PolicyEngine
+from drx.runtime.config import RuntimeConfig
+from drx.runtime.factory import RuntimeFactory
 from drx.storage.database import create_database
 from drx.workspace.manager import WorkspaceManager
 
@@ -43,6 +49,9 @@ class FixtureRuntime:
     def health_check(self) -> bool:
         return self.available
 
+    def list_models(self) -> list[dict[str, str]]:
+        return [{"id": "deterministic-fixture"}]
+
     def generate(self, prompt: str) -> str:
         self.generate_called = True
         assert "Do not declare or imply Gate PASS" in prompt
@@ -61,6 +70,12 @@ class FixtureRuntime:
 
     def stream(self, prompt: str) -> Iterator[str]:
         yield self.generate(prompt)
+
+    def stream_generate(self, prompt: str) -> Iterator[str]:
+        yield from self.stream(prompt)
+
+    def cancel(self, request_id: str | None = None) -> bool:
+        return False
 
     def estimate_capability(self, task: str) -> dict[str, object]:
         return {"fixture": True, "task_length": len(task)}
@@ -257,6 +272,134 @@ def test_task_to_agent_run_evidence_and_gate(tmp_path: Path, database_session: S
     assert run.final_commit == result.evidence["final_commit"]
     assert evidence.result == "pass"
     assert agent.collect_evidence(database_session, result) == result.evidence
+
+
+@pytest.mark.parametrize(
+    ("model", "mock", "backend"),
+    [
+        ("mock-only-v1", True, "mock"),
+        ("qwen2.5-coder:3b", False, "ollama"),
+    ],
+)
+def test_remote_runtime_agent_run_preserves_backend_truth_and_all_gates(
+    tmp_path: Path,
+    database_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    model: str,
+    mock: bool,
+    backend: str,
+) -> None:
+    repository = tmp_path / "calculator"
+    fixture_source = Path(__file__).parents[1] / "fixtures" / "calculator"
+    shutil.copytree(fixture_source, repository)
+    _make_git_repository(repository)
+    _create_task(database_session, repository)
+
+    ca_bundle = tmp_path / "test-ca.pem"
+    ca_bundle.write_text("test-only CA placeholder", encoding="utf-8")
+    monkeypatch.setenv("DRX_REMOTE_GPU_TOKEN", secrets.token_urlsafe(32))
+    expected_config = RuntimeConfig(
+        type="remote_gpu",
+        endpoint="https://192.168.2.2:8765",
+        model=model,
+        ca_bundle_file=ca_bundle,
+        token_env_var="DRX_REMOTE_GPU_TOKEN",
+    )
+    request_ids: list[str] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        assert request.url.host == "192.168.2.2"
+        assert request.url.port == 8765
+        if request.url.path == "/api/v1/health":
+            return httpx.Response(
+                200,
+                json={
+                    "status": "ok",
+                    "node_id": "Node-002",
+                    "mock": mock,
+                    "inference_backend": backend,
+                },
+            )
+        assert request.url.path == "/api/v1/inference/stream"
+        payload = json.loads(request.content)
+        request_id = payload["request_id"]
+        request_ids.append(request_id)
+        patch_text = FixtureRuntime().generate(payload["prompt"])
+        events = [
+            (
+                "started",
+                {
+                    "request_id": request_id,
+                    "node_id": "Node-002",
+                    "model": model,
+                    "mock": mock,
+                    "inference_backend": backend,
+                },
+            ),
+            ("token", {"request_id": request_id, "delta": patch_text}),
+            (
+                "completed",
+                {
+                    "request_id": request_id,
+                    "status": "completed",
+                    "mock": mock,
+                    "inference_backend": backend,
+                    "ended_at": datetime.now(UTC).isoformat(),
+                },
+            ),
+        ]
+        body = "".join(
+            f"event: {event}\ndata: {json.dumps(data)}\n\n"
+            for event, data in events
+        )
+        return httpx.Response(
+            200,
+            content=body,
+            headers={"content-type": "text/event-stream"},
+        )
+
+    real_client = httpx.Client
+
+    def isolated_client(**kwargs: object) -> httpx.Client:
+        assert kwargs["verify"] == str(ca_bundle)
+        assert kwargs["trust_env"] is False
+        return real_client(
+            transport=httpx.MockTransport(respond),
+            timeout=kwargs["timeout"],
+            trust_env=False,
+        )
+
+    monkeypatch.setattr("drx.runtime.remote_gpu.httpx.Client", isolated_client)
+    runtime = RuntimeFactory.create(expected_config, audit_logger=Mock())
+    agent = LocalCodingAgent(
+        agent_id="local-agent-001",
+        name="Local Coding Agent",
+        runtime=runtime,
+        workspace_manager=WorkspaceManager(
+            tmp_path / "workspaces", control_repository=tmp_path / "control"
+        ),
+        test_config=TestConfig(framework="pytest"),
+        policy_engine=_allow_high_risk_actions(),
+    )
+    try:
+        result = agent.execute(database_session, "calculator-task")
+    finally:
+        agent.stop()
+
+    assert result.state is AgentRunState.COMPLETED, result.evidence["failure_reason"]
+    assert result.gate_decision == "pass"
+    assert request_ids
+    metadata = result.evidence["runtime_metadata"]
+    assert metadata["runtime_type"] == "remote_gpu"
+    assert metadata["node_id"] == "Node-002"
+    assert metadata["endpoint"] == "https://192.168.2.2:8765"
+    assert metadata["model"] == model
+    assert metadata["request_id"] == request_ids[0]
+    assert metadata["transport"] == "https"
+    assert metadata["stream"] == "sse"
+    assert metadata["mock"] is mock
+    assert metadata["inference_backend"] == backend
+    assert all(gate["status"] == "pass" for gate in result.evidence["gate_results"])
 
 
 def test_runtime_unavailable_is_persisted_as_blocked(

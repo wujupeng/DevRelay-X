@@ -1,9 +1,10 @@
-# Windows GPU Node Agent (P1)
+# Windows GPU Node Agent
 
-The P1 WindowsGpuNode is a separate, mock-only service. It does not change the
-DevRelay-X Local Runtime and does not call Ollama, download models, or perform
-GPU inference. Every mock result says `MOCK ONLY`; token and resource usage are
-reported as unavailable.
+The WindowsGpuNode has a safe `mock` default and an opt-in `ollama` backend.
+Mock responses are marked `mock=true` and state that no model or GPU inference
+was performed. With `inference_backend: ollama`, it calls only its fixed
+`http://127.0.0.1:11434` Ollama endpoint and reports `mock=false` only for
+successful Ollama inference. Ollama must not be exposed to the LAN.
 
 ## Install and run
 
@@ -59,7 +60,7 @@ not prove RDP-disconnect behavior.
 The separate deployment and test checklist is in
 [remote GPU node acceptance](./remote-gpu-node-acceptance.md). Use an
 organization-approved certificate authority to issue a server certificate
-whose subject alternative name includes `IP:192.168.2.85`. Keep the private key
+whose subject alternative name includes `IP:192.168.2.2`. Keep the private key
 on Windows and provide Debian only the issuing CA certificate/chain. Do not
 disable client certificate verification or use a self-signed leaf certificate
 without an approved trust procedure.
@@ -80,17 +81,20 @@ The service exposes only the following authenticated routes:
 - `GET /api/v1/metrics`
 - `GET /api/v1/models`
 - `POST /api/v1/inference`
+- `POST /api/v1/inference/stream`
+- `POST /api/v1/inference/{request_id}/cancel`
 - `GET /api/v1/jobs/{job_id}`
 - `POST /api/v1/jobs/{job_id}/cancel`
 - `POST /api/v1/node/drain`
 - `POST /api/v1/node/resume`
 
-Inference accepts only the configured `mock-only-v1` model. Requests are
-size-limited, rate-limited per allowed source, queued with one active worker,
-bounded by configured timeouts, and deduplicated by `request_id`. No shell,
-arbitrary file, proxy, or Ollama route is provided. GPU metrics are live
-`nvidia-smi` observations when available; model token counts and mock-runtime
-resource usage remain unavailable.
+The stream route returns the versioned SSE contract described in
+[relay protocol](./relay-protocol.md). The legacy queued inference route remains
+available and reports its backend and mock status. Requests are size-limited,
+rate-limited per allowed source, bounded by configured timeouts, and
+deduplicated by `request_id`. No shell, arbitrary file, proxy, or Ollama route
+is provided. GPU metrics are live `nvidia-smi` observations when available;
+they alone do not prove a specific inference used the GPU.
 
 Application logs rotate at the configured size and count under the local
 `logs` directory. They contain lifecycle messages but never request bodies,
@@ -99,8 +103,8 @@ file and timestamped process stdout/stderr files.
 
 ## Scope and known limitations
 
-- P1 is not a production deployment or LAN-accessible node.
-- Real model execution, Ollama integration, remote Debian connectivity, TLS
-  provisioning, firewall changes, and node registration are out of scope.
+- This code change does not deploy or configure a production node.
+- Real A400 inference, remote Debian connectivity, TLS provisioning, firewall
+  changes, and node registration require separate authorized acceptance.
 - RDP-disconnect and startup-task behavior require validation on the target
   Windows host and are not established by repository tests.

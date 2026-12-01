@@ -130,6 +130,6 @@ class TestRunner:
         if isinstance(value, bytes):
             return value.decode(errors="replace")
         return value or ""
-    def run_all(self, workspace: str | Path) -> list:
+    def run_all(self, workspace: str | Path) -> list[TestEvidence]:
         """Delegate to MultiLanguageTestRunner for multi-framework support."""
         return self._multi.run(workspace)

@@ -18,5 +18,7 @@ max_request_bytes: 65536
 max_prompt_chars: 32000
 max_system_prompt_chars: 4000
 max_job_timeout_seconds: 300
+inference_backend: mock
 mock_model_id: mock-only-v1
 mock_delay_seconds: 0.05
+ollama_model_id: qwen2.5-coder:3b

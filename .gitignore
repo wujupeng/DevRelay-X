@@ -58,4 +58,6 @@ vcpkg_installed/
 *.bak
 *.swp
 Testing/
+!drx/testing/
+!drx/testing/*.py
 .cache/

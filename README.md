@@ -25,6 +25,12 @@ Edit `.drx/config.yaml` to set the actual local runtime endpoint and model ID.
 The adapter only accepts loopback HTTP(S) endpoints and does not store API keys.
 The `.drx/` directory is ignored by Git.
 
+For a secret-free remote GPU configuration template, run
+`drx init --runtime-type remote_gpu`. Configure a trusted CA file and provide
+the configured Bearer token through its environment-variable name. The Windows
+GPU Node uses a mock backend by default; real Ollama execution must be selected
+explicitly and is not established by local contract tests.
+
 ## Local Agent Flow
 
 Create a task that points to a Git repository:

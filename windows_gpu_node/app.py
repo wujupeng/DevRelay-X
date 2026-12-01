@@ -1,4 +1,6 @@
+import asyncio
 import hmac
+import json
 import logging
 import os
 import time
@@ -10,12 +12,18 @@ from typing import Any
 from uuid import UUID
 
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import StreamingResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from windows_gpu_node import __version__
+from windows_gpu_node.backends import (
+    BackendError,
+    InferenceBackend,
+    create_backend,
+)
 from windows_gpu_node.config import NodeConfig
 from windows_gpu_node.hardware import discover_capabilities
-from windows_gpu_node.jobs import JobManager, MockRuntime
+from windows_gpu_node.jobs import JobManager
 from windows_gpu_node.models import InferenceRequest
 
 HardwareProbe = Callable[[], dict[str, Any]]
@@ -142,13 +150,13 @@ def create_app(
     *,
     auth_token: str,
     hardware_probe: HardwareProbe = discover_capabilities,
-    runtime: MockRuntime | None = None,
+    runtime: InferenceBackend | None = None,
 ) -> FastAPI:
     if len(auth_token) < 32:
         raise ValueError("Bearer token must contain at least 32 characters")
 
-    mock_runtime = runtime or MockRuntime(delay_seconds=config.mock_delay_seconds)
-    jobs = JobManager(config, mock_runtime)
+    backend = runtime or create_backend(config)
+    jobs = JobManager(config, backend)
     build_commit_sha = os.environ.get("DRX_GPU_NODE_COMMIT_SHA", "unknown")
     started_at: datetime | None = None
     capabilities: dict[str, Any] = {}
@@ -159,12 +167,18 @@ def create_app(
         started_at = datetime.now(UTC)
         capabilities.update(hardware_probe())
         await jobs.start()
-        LOGGER.info("Agent started node_id=%s mock_only=true", config.node_id)
+        LOGGER.info(
+            "Agent started node_id=%s backend=%s mock=%s",
+            config.node_id,
+            backend.name,
+            backend.mock,
+        )
         try:
             yield
         finally:
             LOGGER.info("Agent stopping node_id=%s", config.node_id)
             await jobs.stop()
+            await backend.close()
 
     app = FastAPI(
         title="Windows GPU Node",
@@ -176,6 +190,7 @@ def create_app(
     )
     app.state.jobs = jobs
     app.state.config = config
+    app.state.runtime = backend
     app.add_middleware(
         RequestSizeLimitMiddleware,
         maximum_bytes=config.max_request_bytes,
@@ -188,13 +203,15 @@ def create_app(
 
     @app.get("/api/v1/health")
     async def health() -> dict[str, object]:
+        healthy = await backend.health()
         return {
-            "status": "ok",
+            "status": "ok" if healthy else "unavailable",
             "node_id": config.node_id,
             "agent_version": __version__,
             "agent_commit_sha": build_commit_sha,
             "state": jobs.state,
-            "mock_only": True,
+            "mock": backend.mock,
+            "inference_backend": backend.name,
             "started_at": started_at.isoformat() if started_at else None,
         }
 
@@ -204,9 +221,10 @@ def create_app(
             "node_id": config.node_id,
             "agent_version": __version__,
             "agent_commit_sha": build_commit_sha,
-            "mock_only": True,
-            "inference_backend": "mock",
+            "mock": backend.mock,
+            "inference_backend": backend.name,
             "max_concurrent_jobs": 1,
+            **(await backend.capabilities()),
             "hardware": capabilities,
         }
 
@@ -235,16 +253,105 @@ def create_app(
 
     @app.get("/api/v1/models")
     async def list_models() -> dict[str, object]:
-        return {
-            "models": [
+        try:
+            models = await backend.list_models()
+        except BackendError as error:
+            raise HTTPException(status_code=503, detail=error.error_classification) from error
+        return {"models": models}
+
+    @app.post("/api/v1/inference/stream")
+    async def stream_inference(inference_request: InferenceRequest) -> StreamingResponse:
+        if jobs.draining:
+            raise HTTPException(status_code=503, detail="Node is draining")
+        configured_model = (
+            config.mock_model_id if backend.mock else config.ollama_model_id
+        )
+        if inference_request.model != configured_model:
+            raise HTTPException(status_code=404, detail="Model not found")
+        if len(inference_request.prompt) > config.max_prompt_chars:
+            raise HTTPException(status_code=413, detail="Prompt is too large")
+        if (
+            inference_request.system_prompt is not None
+            and len(inference_request.system_prompt) > config.max_system_prompt_chars
+        ):
+            raise HTTPException(status_code=413, detail="System prompt is too large")
+
+        async def event_stream() -> AsyncGenerator[str, None]:
+            started = datetime.now(UTC)
+            completed = False
+
+            def sse(event: str, payload: dict[str, Any]) -> str:
+                data = json.dumps(payload, ensure_ascii=True, separators=(",", ":"))
+                return f"event: {event}\ndata: {data}\n\n"
+
+            yield sse(
+                "started",
                 {
-                    "id": config.mock_model_id,
-                    "backend": "mock",
-                    "mock": True,
-                    "loaded": False,
-                }
-            ]
-        }
+                    "request_id": str(inference_request.request_id),
+                    "node_id": config.node_id,
+                    "model": inference_request.model,
+                    "mock": backend.mock,
+                    "inference_backend": backend.name,
+                    "transport": "https",
+                    "stream": "sse",
+                    "started_at": started.isoformat(),
+                },
+            )
+            try:
+                async for item in backend.stream_generate(inference_request):
+                    if item.type == "token":
+                        yield sse(
+                            "token",
+                            {
+                                "request_id": str(inference_request.request_id),
+                                "delta": item.delta,
+                            },
+                        )
+                    elif item.type == "completed":
+                        completed = True
+                        payload: dict[str, Any] = {
+                            "request_id": str(inference_request.request_id),
+                            "status": "completed",
+                            "mock": backend.mock,
+                            "inference_backend": backend.name,
+                            "started_at": started.isoformat(),
+                            "ended_at": datetime.now(UTC).isoformat(),
+                        }
+                        if not backend.mock and item.usage is not None:
+                            payload["usage"] = item.usage
+                        yield sse("completed", payload)
+                if not completed:
+                    yield sse(
+                        "error",
+                        {
+                            "request_id": str(inference_request.request_id),
+                            "error_classification": "stream_interrupted",
+                        },
+                    )
+            except asyncio.CancelledError:
+                await backend.cancel(inference_request.request_id)
+                raise
+            except Exception as error:
+                classification = getattr(
+                    error,
+                    "error_classification",
+                    type(error).__name__,
+                )
+                yield sse(
+                    "error",
+                    {
+                        "request_id": str(inference_request.request_id),
+                        "error_classification": str(classification),
+                        "mock": backend.mock,
+                        "inference_backend": backend.name,
+                    },
+                )
+
+        return StreamingResponse(
+            event_stream(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
 
     @app.post("/api/v1/inference", status_code=202)
     async def submit_inference(
@@ -252,11 +359,6 @@ def create_app(
     ) -> dict[str, object]:
         if jobs.draining:
             raise HTTPException(status_code=503, detail="Node is draining")
-        if inference_request.model != config.mock_model_id:
-            raise HTTPException(
-                status_code=422,
-                detail="Only the configured mock model is available in this release",
-            )
         if len(inference_request.prompt) > config.max_prompt_chars:
             raise HTTPException(status_code=413, detail="Prompt is too large")
         if (
@@ -266,12 +368,35 @@ def create_app(
             raise HTTPException(status_code=413, detail="System prompt is too large")
 
         try:
+            models = await backend.list_models()
+        except BackendError as error:
+            raise HTTPException(status_code=503, detail=error.error_classification) from error
+        configured_model = (
+            config.mock_model_id if backend.mock else config.ollama_model_id
+        )
+        if inference_request.model != configured_model or not any(
+            model.get("id") == inference_request.model for model in models
+        ):
+            raise HTTPException(status_code=404, detail="Model not found")
+
+        try:
             job, _ = jobs.submit(inference_request)
         except OverflowError as error:
             raise HTTPException(status_code=429, detail="Inference queue is full") from error
         except ValueError as error:
             raise HTTPException(status_code=409, detail=str(error)) from error
         return job.to_dict()
+
+    @app.post("/api/v1/inference/{request_id}/cancel")
+    async def cancel_stream(request_id: str) -> dict[str, object]:
+        try:
+            parsed_id = UUID(request_id)
+        except ValueError as error:
+            raise HTTPException(status_code=404, detail="Inference request not found") from error
+        return {
+            "request_id": request_id,
+            "cancelled": await backend.cancel(parsed_id),
+        }
 
     @app.get("/api/v1/jobs/{job_id}")
     async def get_job(job_id: str) -> dict[str, object]:

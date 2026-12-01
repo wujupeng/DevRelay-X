@@ -18,3 +18,23 @@ do not create production acceptance records.
 variable is unset. The test verifies a real model-generated change, pytest,
 local commit, Evidence, and all seven Gate results; keep the runtime on loopback
 and use an SSH tunnel when it runs on another host.
+
+## Remote GPU runtime contract
+
+`drx init --runtime-type remote_gpu` creates a secret-free configuration
+template for the Node HTTPS API. Set `runtime.ca_bundle_file` to an approved CA
+bundle and provision the configured `runtime.token_env_var` through the process
+environment. `drx config validate` validates the URL, model, bounds, token
+environment-variable name, and CA file without contacting the node.
+
+The remote adapter uses HTTPS with certificate verification and Bearer
+authentication, and consumes the Node's `text/event-stream` events. Runtime
+failures do not fall back to local or mock inference. The Node defaults to
+`inference_backend: mock`; selecting `ollama` explicitly makes it call only its
+own `127.0.0.1:11434` Ollama API. The isolated backend and stream tests use
+transport fakes and do not establish that a GPU or a production node is
+available.
+
+Use `drx runtime list`, `health`, `models`, and `test` to inspect the configured
+runtime. `test` runs a synthetic prompt and prints metadata, not generated
+content. A passing contract test is not a real A400 acceptance result.

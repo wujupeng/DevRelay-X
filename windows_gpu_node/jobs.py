@@ -5,8 +5,9 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from uuid import UUID, uuid4
 
+from windows_gpu_node.backends import InferenceBackend, MockBackend
 from windows_gpu_node.config import NodeConfig
-from windows_gpu_node.models import InferenceRequest
+from windows_gpu_node.models import InferenceRequest, InferenceResult
 
 
 class JobStatus(StrEnum):
@@ -16,6 +17,9 @@ class JobStatus(StrEnum):
     FAILED = "FAILED"
     CANCELLED = "CANCELLED"
     TIMEOUT = "TIMEOUT"
+
+
+MockRuntime = MockBackend
 
 
 @dataclass(slots=True)
@@ -30,7 +34,10 @@ class Job:
     response: str | None = None
     error_code: str | None = None
     duration_ms: int | None = None
-    execution: asyncio.Task[str] | None = field(default=None, repr=False)
+    mock: bool = True
+    inference_backend: str = "mock"
+    usage: dict[str, int] | None = None
+    execution: asyncio.Task[InferenceResult | str] | None = field(default=None, repr=False)
     started_clock: float | None = field(default=None, repr=False)
 
     def to_dict(self) -> dict[str, object]:
@@ -40,13 +47,14 @@ class Job:
             "status": self.status.value,
             "model": self.request.model,
             "response": self.response,
-            "usage": {"prompt_tokens": None, "completion_tokens": None},
+            "usage": self.usage,
             "metrics": {
                 "duration_ms": self.duration_ms,
                 "gpu_memory_used_mib": None,
                 "resource_metrics_available": False,
             },
-            "mock": True,
+            "mock": self.mock,
+            "inference_backend": self.inference_backend,
             "error_code": self.error_code,
             "created_at": self.created_at.isoformat(),
             "started_at": self.started_at.isoformat() if self.started_at else None,
@@ -54,18 +62,8 @@ class Job:
         }
 
 
-class MockRuntime:
-    def __init__(self, *, delay_seconds: float = 0) -> None:
-        self.delay_seconds = delay_seconds
-
-    async def generate(self, _request: InferenceRequest) -> str:
-        if self.delay_seconds:
-            await asyncio.sleep(self.delay_seconds)
-        return "MOCK ONLY: simulated response; no model or GPU inference was performed."
-
-
 class JobManager:
-    def __init__(self, config: NodeConfig, runtime: MockRuntime) -> None:
+    def __init__(self, config: NodeConfig, runtime: InferenceBackend) -> None:
         self.config = config
         self.runtime = runtime
         self.jobs: dict[UUID, Job] = {}
@@ -93,7 +91,7 @@ class JobManager:
 
     async def start(self) -> None:
         if self._worker is None or self._worker.done():
-            self._worker = asyncio.create_task(self._run_queue(), name="mock-job-worker")
+            self._worker = asyncio.create_task(self._run_queue(), name="inference-job-worker")
 
     async def stop(self) -> None:
         worker = self._worker
@@ -130,6 +128,8 @@ class JobManager:
             job_id=uuid4(),
             request=request,
             request_fingerprint=fingerprint,
+            mock=self.runtime.mock,
+            inference_backend=self.runtime.name,
         )
         try:
             self._queue.put_nowait(job.job_id)
@@ -182,7 +182,16 @@ class JobManager:
                     self.config.max_job_timeout_seconds,
                 )
                 try:
-                    job.response = await asyncio.wait_for(job.execution, timeout=timeout)
+                    result = await asyncio.wait_for(job.execution, timeout=timeout)
+                    if isinstance(result, InferenceResult):
+                        job.response = result.response
+                        job.usage = result.usage
+                        job.mock = result.mock
+                        job.inference_backend = result.inference_backend
+                    else:
+                        job.response = result
+                        job.mock = self.runtime.mock
+                        job.inference_backend = self.runtime.name
                     if job.status != JobStatus.CANCELLED:
                         job.status = JobStatus.COMPLETED
                 except TimeoutError:
@@ -196,9 +205,13 @@ class JobManager:
                     current_task = asyncio.current_task()
                     if current_task is not None and current_task.cancelling():
                         raise
-                except Exception:
+                except Exception as error:
                     job.status = JobStatus.FAILED
-                    job.error_code = "MOCK_RUNTIME_ERROR"
+                    job.error_code = getattr(
+                        error,
+                        "error_classification",
+                        type(error).__name__,
+                    )
                 finally:
                     if job.started_clock is not None:
                         job.duration_ms = round(

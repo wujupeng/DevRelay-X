@@ -1,19 +1,24 @@
 import asyncio
+import json
 import logging
+import secrets
 import subprocess
 import time
 from uuid import uuid4
 
+import httpx
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from windows_gpu_node.app import create_app
+from windows_gpu_node.backends import OLLAMA_BASE_URL, RealOllamaBackend
 from windows_gpu_node.config import NodeConfig
 from windows_gpu_node.hardware import discover_capabilities
 from windows_gpu_node.jobs import MockRuntime
 
-TOKEN = "test-bearer-token-" + ("x" * 40)
+TOKEN = secrets.token_urlsafe(32)
 
 
 def hardware_report() -> dict[str, object]:
@@ -46,8 +51,23 @@ def build_app(
     )
 
 
-def build_client(application: FastAPI) -> TestClient:
-    return TestClient(application, client=("127.0.0.1", 12345))
+class ClientAddressOverride:
+    def __init__(self, app: ASGIApp, source_address: str) -> None:
+        self.app = app
+        self.source_address = source_address
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http":
+            scope = {**scope, "client": (self.source_address, 12345)}
+        await self.app(scope, receive, send)
+
+
+def build_client(
+    application: FastAPI,
+    *,
+    source_address: str = "127.0.0.1",
+) -> TestClient:
+    return TestClient(ClientAddressOverride(application, source_address))
 
 
 def headers(token: str = TOKEN) -> dict[str, str]:
@@ -91,7 +111,8 @@ def test_agent_starts_serves_health_and_stops_cleanly() -> None:
         response = client.get("/api/v1/health", headers=headers())
         assert response.status_code == 200
         assert response.json()["state"] == "ONLINE"
-        assert response.json()["mock_only"] is True
+        assert response.json()["mock"] is True
+        assert response.json()["inference_backend"] == "mock"
         assert response.json()["agent_commit_sha"] == "unknown"
 
     assert manager._worker is not None
@@ -115,6 +136,8 @@ def test_health_reports_installed_agent_commit(monkeypatch: pytest.MonkeyPatch) 
         ("GET", "/api/v1/metrics"),
         ("GET", "/api/v1/models"),
         ("POST", "/api/v1/inference"),
+        ("POST", "/api/v1/inference/stream"),
+        ("POST", f"/api/v1/inference/{uuid4()}/cancel"),
         ("GET", f"/api/v1/jobs/{uuid4()}"),
         ("POST", f"/api/v1/jobs/{uuid4()}/cancel"),
         ("POST", "/api/v1/node/drain"),
@@ -131,7 +154,7 @@ def test_all_endpoints_require_bearer_authentication(method: str, path: str) -> 
 def test_invalid_bearer_token_is_rejected_without_logging_it(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    bad_token = "sensitive-wrong-token-which-must-not-appear"
+    bad_token = secrets.token_urlsafe(32)
     caplog.set_level(logging.DEBUG)
     with build_client(build_app()) as client:
         response = client.get("/api/v1/health", headers=headers(bad_token))
@@ -141,7 +164,7 @@ def test_invalid_bearer_token_is_rejected_without_logging_it(
 
 def test_source_outside_allowlist_is_forbidden() -> None:
     application = build_app()
-    with TestClient(application, client=("192.168.2.3", 12345)) as client:
+    with build_client(application, source_address="192.168.2.3") as client:
         response = client.get("/api/v1/health", headers=headers())
     assert response.status_code == 403
 
@@ -161,6 +184,8 @@ def test_capabilities_report_unavailable_gpu_ollama_and_toolkit_as_such() -> Non
         response = client.get("/api/v1/capabilities", headers=headers())
     assert response.status_code == 200
     body = response.json()
+    assert body["mock"] is True
+    assert body["inference_backend"] == "mock"
     assert body["hardware"]["nvidia"]["nvidia_smi_available"] is False
     assert body["hardware"]["cuda_toolkit"]["available"] is False
     assert body["hardware"]["ollama"]["installed"] is False
@@ -180,9 +205,70 @@ def test_mock_inference_completes_and_explicitly_marks_mock_result() -> None:
         completed = wait_for_status(client, accepted["job_id"], {"COMPLETED"})
 
     assert completed["response"].startswith("MOCK ONLY:")
-    assert completed["usage"] == {"prompt_tokens": None, "completion_tokens": None}
+    assert completed["usage"] is None
+    assert completed["mock"] is True
+    assert completed["inference_backend"] == "mock"
     assert completed["metrics"]["resource_metrics_available"] is False
     assert completed["metrics"]["gpu_memory_used_mib"] is None
+
+
+def test_sse_contract_reports_mock_and_real_backend_truthfully() -> None:
+    mock_request = inference_body()
+    with build_client(build_app()) as client:
+        mock_response = client.post(
+            "/api/v1/inference/stream",
+            json=mock_request,
+            headers=headers(),
+        )
+    assert mock_response.headers["content-type"].startswith("text/event-stream")
+    assert "event: started" in mock_response.text
+    assert '"mock":true' in mock_response.text
+    assert '"inference_backend":"mock"' in mock_response.text
+    assert "event: token" in mock_response.text
+    assert "event: completed" in mock_response.text
+
+    model = "qwen2.5-coder:3b"
+
+    def ollama_response(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/tags":
+            return httpx.Response(200, json={"models": [{"name": model}]})
+        return httpx.Response(
+            200,
+            content=(
+                json.dumps({"response": "actual contract delta", "done": False})
+                + "\n"
+                + json.dumps(
+                    {
+                        "response": "",
+                        "done": True,
+                        "prompt_eval_count": 4,
+                        "eval_count": 3,
+                    }
+                )
+                + "\n"
+            ),
+        )
+
+    ollama = RealOllamaBackend(
+        model_id=model,
+        client=httpx.AsyncClient(
+            base_url=OLLAMA_BASE_URL,
+            transport=httpx.MockTransport(ollama_response),
+            trust_env=False,
+        ),
+    )
+    application = build_app(runtime=ollama)
+    with build_client(application) as client:
+        real_response = client.post(
+            "/api/v1/inference/stream",
+            json=inference_body(model=model),
+            headers=headers(),
+        )
+    assert real_response.headers["content-type"].startswith("text/event-stream")
+    assert '"mock":false' in real_response.text
+    assert '"inference_backend":"ollama"' in real_response.text
+    assert '"prompt_tokens":4' in real_response.text
+    assert "actual contract delta" in real_response.text
 
 
 def test_repeated_request_id_is_idempotent_and_payload_conflicts_are_rejected() -> None:
@@ -240,15 +326,15 @@ def test_metrics_refresh_hardware_snapshot() -> None:
     assert response.json()["gpu_metrics_available"] is True
 
 
-def test_real_model_name_is_rejected_in_mock_only_stage() -> None:
+def test_real_model_name_is_rejected_when_not_installed() -> None:
     with build_client(build_app()) as client:
         response = client.post(
             "/api/v1/inference",
             json=inference_body(model="some-real-model"),
             headers=headers(),
         )
-    assert response.status_code == 422
-    assert "Only the configured mock model" in response.json()["detail"]
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Model not found"
 
 
 def test_job_can_be_cancelled_while_running() -> None:
@@ -350,6 +436,8 @@ def test_unimplemented_shell_and_file_routes_are_not_exposed() -> None:
         "/api/v1/metrics",
         "/api/v1/models",
         "/api/v1/inference",
+        "/api/v1/inference/stream",
+        "/api/v1/inference/{request_id}/cancel",
         "/api/v1/jobs/{job_id}",
         "/api/v1/jobs/{job_id}/cancel",
         "/api/v1/node/drain",
@@ -394,7 +482,7 @@ def test_short_or_missing_token_fails_closed() -> None:
 
 def test_node_config_rejects_lan_binding_and_incomplete_tls() -> None:
     with pytest.raises(ValueError, match="requires enable_lan_access"):
-        NodeConfig(bind_host="192.168.2.85")
+        NodeConfig(bind_host="192.168.2.2")
     with pytest.raises(ValueError, match="specific interface IP"):
         NodeConfig(bind_host="0.0.0.0")
     with pytest.raises(ValueError, match="must not use the Ollama API port"):
@@ -406,25 +494,25 @@ def test_node_config_rejects_lan_binding_and_incomplete_tls() -> None:
 def test_node_config_lan_exposure_requires_explicit_opt_in_tls_and_remote_allowlist() -> None:
     with pytest.raises(ValueError, match="requires TLS certificate and key files"):
         NodeConfig(
-            bind_host="192.168.2.85",
+            bind_host="192.168.2.2",
             enable_lan_access=True,
             allowed_sources=["192.168.2.3/32"],
         )
     with pytest.raises(ValueError, match="exactly one authorized source IP"):
         NodeConfig(
-            bind_host="192.168.2.85",
+            bind_host="192.168.2.2",
             enable_lan_access=True,
             allowed_sources=["192.168.2.3/32", "192.168.2.4/32"],
             tls_cert_file="agent.crt",
             tls_key_file="agent.key",
         )
     config = NodeConfig(
-        bind_host="192.168.2.85",
+        bind_host="192.168.2.2",
         enable_lan_access=True,
         allowed_sources=["192.168.2.3/32"],
         tls_cert_file="agent.crt",
         tls_key_file="agent.key",
     )
-    assert config.bind_host == "192.168.2.85"
+    assert config.bind_host == "192.168.2.2"
     assert config.permits_source("192.168.2.3")
     assert not config.permits_source("192.168.2.4")
