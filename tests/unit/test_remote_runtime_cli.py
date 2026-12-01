@@ -8,7 +8,7 @@ import yaml
 from typer.testing import CliRunner
 
 import drx.cli.main as cli
-from drx.runtime.types import GenerationResult
+from drx.runtime.types import GenerationResult, RuntimeMetrics
 
 runner = CliRunner()
 
@@ -28,6 +28,7 @@ class CliRuntime:
             "backend": "mock",
             "transport": "https",
             "stream": "sse",
+            "token": "must-not-be-displayed",
         }
 
     def capabilities(self) -> list[str]:
@@ -38,6 +39,14 @@ class CliRuntime:
 
     def list_models(self) -> list[dict[str, Any]]:
         return [{"id": "mock-only-v1", "mock": True, "backend": "mock"}]
+
+    def metrics(self) -> RuntimeMetrics:
+        return RuntimeMetrics(
+            model_inventory=("mock-only-v1",),
+            mock=True,
+            inference_backend="mock",
+            source="test-runtime",
+        )
 
     def generate(self, prompt: str) -> str:
         self.last_execution_metadata = {
@@ -118,6 +127,29 @@ def test_init_generates_remote_gpu_config_without_credentials(
     assert "token" not in config["runtime"]
 
 
+def test_init_generates_loopback_only_local_gpu_config(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(cli, "create_database", lambda: None)
+    config_path = tmp_path / ".drx" / "config.yaml"
+    result = runner.invoke(
+        cli.app,
+        [
+            "init",
+            "--runtime-type",
+            "local_gpu",
+            "--config",
+            str(config_path),
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    assert config["runtime"]["type"] == "local_gpu"
+    assert config["runtime"]["endpoint"] == "http://127.0.0.1:11434"
+    assert config["runtime"]["model"] == "qwen2.5-coder:3b"
+
+
 def test_config_validate_reports_only_nonsecret_remote_settings(
     tmp_path: Path,
 ) -> None:
@@ -129,6 +161,37 @@ def test_config_validate_reports_only_nonsecret_remote_settings(
     assert output["valid"] is True
     assert output["runtime"] == "http_compatible"
     assert "token_env_var" not in output
+
+
+def test_config_validate_reports_effective_runtime_node_id(tmp_path: Path) -> None:
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(
+        yaml.safe_dump(
+            {
+                "agent": {"id": "agent", "name": "Agent"},
+                "runtime": {
+                    "type": "http_compatible",
+                    "endpoint": "http://127.0.0.1:8080/v1/chat/completions",
+                    "model": "local-model",
+                },
+                "runtime_nodes": [
+                    {
+                        "type": "local_gpu",
+                        "node_id": "workstation-gpu",
+                        "endpoint": "http://127.0.0.1:11434",
+                        "model": "qwen2.5-coder:3b",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    result = runner.invoke(cli.app, ["config", "validate", "--config", str(config_path)])
+
+    assert result.exit_code == 0, result.output
+    output = json.loads(result.output)
+    assert output["runtime_nodes"][0]["node_id"] == "workstation-gpu"
 
 
 def test_config_validate_checks_remote_ca_without_connecting(
@@ -199,3 +262,24 @@ def test_runtime_cli_reports_transport_and_does_not_print_generation_output(
     assert test_result.exit_code == 0, test_result.output
     assert "this generated output must not be printed" not in test_result.output
     assert "isolated-request-id" in test_result.output
+
+
+def test_runtime_metrics_cli_reports_metadata_without_credentials(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    config_path = tmp_path / "config.yaml"
+    write_local_config(config_path)
+    runtime = CliRuntime()
+    monkeypatch.setattr(cli, "_create_runtime", lambda _config: runtime)
+
+    result = runner.invoke(
+        cli.app,
+        ["runtime", "metrics", "--config", str(config_path)],
+    )
+
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.output)
+    assert payload["metrics"]["mock"] is True
+    assert payload["metrics"]["inference_backend"] == "mock"
+    assert "must-not-be-displayed" not in result.output

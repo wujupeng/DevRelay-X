@@ -24,7 +24,19 @@ requires `Authorization: Bearer ...`. A successful response is
 The request ID must match in every event. A stream without `completed` is not
 successful. The client sends `POST /api/v1/inference/{request_id}/cancel` when
 an active stream is cancelled or interrupted. Backend, model, timeout, and
-connection errors remain explicit; they are not retried on a local runtime.
+connection errors remain explicit. The adapter does not fall back implicitly;
+the Agent scheduler may make a bounded, evidenced selection of another
+registered runtime that satisfies the task requirements. Remote mock candidates
+are excluded by default.
+
+`GET /api/v1/capabilities` reports `mock`, `inference_backend`,
+`max_concurrent_jobs`, and `max_context_tokens`. For Ollama, context capacity is
+read from `/api/show` on the Node's loopback interface. An unavailable or
+unreported context value remains null and carries `context_probe_error`.
+`GET /api/v1/metrics` reports active work and observed GPU devices, including
+available/total VRAM and utilization when the local hardware probe provides
+them. These are node resource observations, not proof that a particular
+inference used the GPU.
 
 The legacy queued JSON inference routes remain available for compatibility.
 They are not used to implement or simulate SSE.

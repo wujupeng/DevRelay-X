@@ -59,6 +59,11 @@ def test_real_ollama_contract_uses_loopback_and_marks_results_non_mock() -> None
         calls.append(request)
         if request.url.path == "/api/tags":
             return httpx.Response(200, json={"models": [{"name": MODEL_ID}]})
+        if request.url.path == "/api/show":
+            return httpx.Response(
+                200,
+                json={"model_info": {"qwen2.context_length": 32768}},
+            )
         body = json.loads(request.content)
         assert body["model"] == MODEL_ID
         assert body["stream"] is False
@@ -83,6 +88,8 @@ def test_real_ollama_contract_uses_loopback_and_marks_results_non_mock() -> None
             "mock": False,
             "streaming": True,
             "ollama_endpoint": OLLAMA_BASE_URL,
+            "max_context_tokens": 32768,
+            "context_probe_error": None,
         }
         await backend.close()
 

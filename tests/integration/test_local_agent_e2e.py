@@ -6,6 +6,7 @@ import subprocess
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 from unittest.mock import Mock
 
 import httpx
@@ -28,6 +29,8 @@ from drx.models.task import TaskRecord
 from drx.policy.engine import PolicyEngine
 from drx.runtime.config import RuntimeConfig
 from drx.runtime.factory import RuntimeFactory
+from drx.runtime.scheduler import RuntimeRequirements, RuntimeScheduler
+from drx.runtime.types import GenerationResult, Message, RuntimeMetrics
 from drx.storage.database import create_database
 from drx.workspace.manager import WorkspaceManager
 
@@ -35,13 +38,28 @@ from drx.workspace.manager import WorkspaceManager
 class FixtureRuntime:
     __test__ = False
 
-    def __init__(self, *, available: bool = True) -> None:
+    def __init__(
+        self,
+        *,
+        available: bool = True,
+        node_id: str = "fixture-node",
+        latency_ms: float = 1,
+    ) -> None:
         self.available = available
+        self.node_id = node_id
+        self.latency_ms = latency_ms
         self.closed = False
         self.generate_called = False
 
     def identify(self) -> dict[str, str]:
-        return {"type": "test-runtime", "model": "deterministic-fixture"}
+        return {
+            "type": "test-runtime",
+            "node_id": self.node_id,
+            "endpoint": "http://127.0.0.1:8080",
+            "model": "deterministic-fixture",
+            "mock": True,
+            "backend": "fixture",
+        }
 
     def capabilities(self) -> list[str]:
         return ["text-generation"]
@@ -51,6 +69,16 @@ class FixtureRuntime:
 
     def list_models(self) -> list[dict[str, str]]:
         return [{"id": "deterministic-fixture"}]
+
+    def metrics(self) -> RuntimeMetrics:
+        return RuntimeMetrics(
+            latency_ms=self.latency_ms,
+            model_inventory=("deterministic-fixture",),
+            capabilities=("text-generation",),
+            mock=True,
+            inference_backend="fixture",
+            source="test-fixture",
+        )
 
     def generate(self, prompt: str) -> str:
         self.generate_called = True
@@ -71,8 +99,19 @@ class FixtureRuntime:
     def stream(self, prompt: str) -> Iterator[str]:
         yield self.generate(prompt)
 
-    def stream_generate(self, prompt: str) -> Iterator[str]:
+    def stream_generate(
+        self, prompt: str, *, timeout_seconds: float | None = None
+    ) -> Iterator[str]:
         yield from self.stream(prompt)
+
+    def generate_with_tools(
+        self,
+        prompt: str,
+        tools: list[dict[str, Any]] | None = None,
+        *,
+        history: list[Message] | None = None,
+    ) -> GenerationResult:
+        return GenerationResult(content=self.generate(prompt))
 
     def cancel(self, request_id: str | None = None) -> bool:
         return False
@@ -229,15 +268,18 @@ def test_task_to_agent_run_evidence_and_gate(tmp_path: Path, database_session: S
     _make_git_repository(repository)
     _create_task(database_session, repository)
 
+    runtime = FixtureRuntime()
+    scheduler = RuntimeScheduler([runtime])
     agent = LocalCodingAgent(
         agent_id="local-agent-001",
         name="Local Coding Agent",
-        runtime=FixtureRuntime(),
+        runtime=scheduler,
         workspace_manager=WorkspaceManager(
             tmp_path / "workspaces", control_repository=tmp_path / "control"
         ),
         test_config=TestConfig(framework="pytest"),
         policy_engine=_allow_high_risk_actions(),
+        runtime_requirements=RuntimeRequirements(allow_mock=True),
     )
     result = agent.execute(database_session, "calculator-task")
 
@@ -261,6 +303,53 @@ def test_task_to_agent_run_evidence_and_gate(tmp_path: Path, database_session: S
     assert "2 passed" in result.evidence["test_output"]
     assert "+    return left + right" in result.evidence["diff"]
     assert all(gate["status"] == "pass" for gate in result.evidence["gate_results"])
+    assert result.evidence["runtime_metadata"]["mock"] is True
+    assert (
+        result.evidence["runtime_metadata"]["runtime_selection"]["metrics"]["mock"]
+        is True
+    )
+    agent.stop()
+
+
+def test_agent_reselects_runtime_after_explicit_generation_failure(
+    tmp_path: Path,
+    database_session: Session,
+) -> None:
+    repository = tmp_path / "calculator"
+    shutil.copytree(Path(__file__).parents[1] / "fixtures" / "calculator", repository)
+    _make_git_repository(repository)
+    _create_task(database_session, repository)
+    scheduler = RuntimeScheduler(
+        [
+            CrashingFixtureRuntime(node_id="z-failing", latency_ms=1),
+            FixtureRuntime(node_id="a-working", latency_ms=100),
+        ]
+    )
+    agent = LocalCodingAgent(
+        agent_id="local-agent-001",
+        name="Local Coding Agent",
+        runtime=scheduler,
+        workspace_manager=WorkspaceManager(
+            tmp_path / "workspaces", control_repository=tmp_path / "control"
+        ),
+        test_config=TestConfig(framework="pytest"),
+        policy_engine=_allow_high_risk_actions(),
+        runtime_requirements=RuntimeRequirements(allow_mock=True),
+    )
+
+    result = agent.execute(database_session, "calculator-task")
+
+    assert result.gate_decision == "pass"
+    attempts = result.evidence["runtime_metadata"]["runtime_attempts"]
+    assert [attempt["node_id"] for attempt in attempts] == [
+        "z-failing",
+        "a-working",
+    ]
+    assert attempts[0]["status"] == "error"
+    assert attempts[1]["status"] == "completed"
+    assert result.evidence["runtime_metadata"]["node_id"] == "a-working"
+    assert all(gate["status"] == "pass" for gate in result.evidence["gate_results"])
+    agent.stop()
 
     task = database_session.get(TaskRecord, "calculator-task")
     run = database_session.get(RunRecord, result.run_id)

@@ -8,6 +8,7 @@ import pytest
 from drx.runtime.config import RuntimeConfig
 from drx.runtime.factory import RuntimeFactory, RuntimeUnavailableError
 from drx.runtime.http import LocalHTTPRuntime
+from drx.runtime.local_ollama import LocalOllamaRuntimeAdapter
 
 
 class TestRuntimeFactory:
@@ -19,6 +20,18 @@ class TestRuntimeFactory:
         )
         runtime = RuntimeFactory.create(config, audit_logger=Mock())
         assert isinstance(runtime, LocalHTTPRuntime)
+
+    def test_create_local_gpu_returns_loopback_ollama_adapter(self) -> None:
+        config = RuntimeConfig(
+            type="local_gpu",
+            node_id="workstation-gpu",
+            endpoint="http://127.0.0.1:11434",
+            model="qwen2.5-coder:3b",
+        )
+        runtime = RuntimeFactory.create(config, audit_logger=Mock())
+        assert isinstance(runtime, LocalOllamaRuntimeAdapter)
+        assert runtime.identify()["node_id"] == "workstation-gpu"
+        runtime.shutdown()
 
     def test_create_remote_gpu_without_config_fails_when_no_fallback(self) -> None:
         config = RuntimeConfig(

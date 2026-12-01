@@ -133,11 +133,27 @@ class RealOllamaBackend:
         return response.is_success
 
     async def capabilities(self) -> dict[str, Any]:
+        context_length: int | None = None
+        context_probe_error: str | None = None
+        try:
+            response = await self._client.post(
+                "/api/show",
+                json={"model": self.model_id},
+            )
+            response.raise_for_status()
+            payload = response.json()
+            context_length = _context_length(payload)
+            if context_length is None:
+                context_probe_error = "context_length_unavailable"
+        except (httpx.HTTPError, ValueError) as error:
+            context_probe_error = type(error).__name__
         return {
             "inference_backend": self.name,
             "mock": False,
             "streaming": True,
             "ollama_endpoint": OLLAMA_BASE_URL,
+            "max_context_tokens": context_length,
+            "context_probe_error": context_probe_error,
         }
 
     async def list_models(self) -> list[dict[str, Any]]:
@@ -333,3 +349,21 @@ def create_backend(config: NodeConfig) -> InferenceBackend:
         model_id=config.mock_model_id,
         delay_seconds=config.mock_delay_seconds,
     )
+
+
+def _context_length(payload: object) -> int | None:
+    if not isinstance(payload, dict):
+        return None
+    model_info = payload.get("model_info")
+    if not isinstance(model_info, dict):
+        return None
+    for key, value in model_info.items():
+        if (
+            isinstance(key, str)
+            and key.endswith(".context_length")
+            and isinstance(value, int)
+            and not isinstance(value, bool)
+            and value > 0
+        ):
+            return value
+    return None

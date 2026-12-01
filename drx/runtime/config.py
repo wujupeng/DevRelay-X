@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 class RuntimeConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    type: Literal["http_compatible", "remote_gpu"] = "http_compatible"
+    type: Literal["http_compatible", "local_gpu", "remote_gpu"] = "http_compatible"
     endpoint: str
     model: str
     timeout_seconds: float = Field(default=120, gt=0, le=1800)
@@ -22,6 +22,7 @@ class RuntimeConfig(BaseModel):
     ca_bundle_file: Path | None = None
     token_env_var: str = "DRX_REMOTE_GPU_TOKEN"
     expected_node_id: str = "Node-002"
+    node_id: str | None = None
 
     @field_validator("ca_bundle_file", mode="before")
     @classmethod
@@ -47,6 +48,13 @@ class RuntimeConfig(BaseModel):
             raise ValueError("token_env_var must be an uppercase environment variable name")
         return value
 
+    @field_validator("node_id")
+    @classmethod
+    def validate_node_id(cls, value: str | None) -> str | None:
+        if value is not None and not value.strip():
+            raise ValueError("node_id must not be empty")
+        return value.strip() if value is not None else None
+
     @model_validator(mode="after")
     def validate_endpoint_for_mode(self) -> "RuntimeConfig":
         parsed = urlsplit(self.endpoint)
@@ -71,6 +79,13 @@ class RuntimeConfig(BaseModel):
                 raise ValueError("remote_gpu requires an existing trusted CA bundle file")
             if self.max_tokens > 8192:
                 raise ValueError("remote_gpu max_tokens cannot exceed the Node API limit of 8192")
+        elif self.type == "local_gpu":
+            if parsed.scheme != "http" or host not in loopback_hosts:
+                raise ValueError("local_gpu must use HTTP on a loopback host")
+            if parsed.path not in {"", "/"} or parsed.port != 11434:
+                raise ValueError("local_gpu endpoint must be the Ollama base URL on port 11434")
+            if self.mode != "local":
+                raise ValueError("local_gpu runtime must use local mode")
         elif self.mode == "local":
             if host not in loopback_hosts:
                 raise ValueError("runtime endpoint must use a loopback host in local mode")
@@ -97,3 +112,11 @@ class RuntimeConfig(BaseModel):
         if not value.strip():
             raise ValueError("runtime model must be configured")
         return value.strip()
+
+
+def resolve_runtime_node_id(config: RuntimeConfig) -> str:
+    if config.type == "remote_gpu":
+        return config.expected_node_id
+    if config.type == "local_gpu":
+        return config.node_id or "local-gpu"
+    return config.node_id or f"{config.type}:{config.endpoint}"

@@ -140,6 +140,65 @@ def test_remote_sse_completes_and_records_non_mock_metadata(tmp_path: Path) -> N
     adapter.shutdown()
 
 
+def test_remote_metrics_normalize_node_gpu_and_backend_telemetry(
+    tmp_path: Path,
+) -> None:
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/v1/metrics":
+            return httpx.Response(
+                200,
+                json={
+                    "active_jobs": 0,
+                    "hardware": {
+                        "nvidia": {
+                            "devices": [
+                                {
+                                    "name": "NVIDIA RTX A400",
+                                    "memory_total_mib": 4096,
+                                    "memory_free_mib": 3072,
+                                    "utilization_percent": 31,
+                                }
+                            ]
+                        }
+                    },
+                },
+            )
+        if request.url.path == "/api/v1/capabilities":
+            return httpx.Response(
+                200,
+                json={
+                    "mock": False,
+                    "inference_backend": "ollama",
+                    "max_concurrent_jobs": 1,
+                    "max_context_tokens": 32768,
+                    "context_probe_error": None,
+                    "capabilities": ["text-generation", "streaming"],
+                },
+            )
+        if request.url.path == "/api/v1/models":
+            return httpx.Response(
+                200,
+                json={"models": [{"id": "qwen2.5-coder:3b"}]},
+            )
+        raise AssertionError(f"unexpected contract path: {request.url.path}")
+
+    adapter = build_adapter(tmp_path, respond)
+    try:
+        metrics = adapter.metrics()
+        assert metrics.mock is False
+        assert metrics.inference_backend == "ollama"
+        assert metrics.model_inventory == ("qwen2.5-coder:3b",)
+        assert metrics.active_requests == 0
+        assert metrics.concurrency_limit == 1
+        assert metrics.max_context_tokens == 32768
+        assert metrics.gpu_devices[0].model == "NVIDIA RTX A400"
+        assert metrics.gpu_devices[0].total_vram_bytes == 4 * 1024**3
+        assert metrics.gpu_devices[0].available_vram_bytes == 3 * 1024**3
+        assert metrics.gpu_devices[0].utilization_percent == 31
+    finally:
+        adapter.shutdown()
+
+
 def test_mock_sse_remains_explicitly_mock(tmp_path: Path) -> None:
     def respond(request: httpx.Request) -> httpx.Response:
         request_id = json.loads(request.content)["request_id"]

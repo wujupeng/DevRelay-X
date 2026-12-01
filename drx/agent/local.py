@@ -1,7 +1,7 @@
 import json
 import subprocess
 import uuid
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -33,6 +33,11 @@ from drx.models.run import RunRecord
 from drx.models.task import TaskRecord
 from drx.policy.engine import PolicyEngine
 from drx.runtime.interface import ModelRuntime
+from drx.runtime.scheduler import (
+    RuntimeRequirements,
+    RuntimeScheduler,
+    RuntimeSelection,
+)
 from drx.workspace.manager import Workspace, WorkspaceError, WorkspaceManager
 
 
@@ -49,18 +54,29 @@ class AgentRunFailure(RuntimeError):
         self.state = state
 
 
+@dataclass(slots=True)
+class RuntimeExecutionContext:
+    runtime: ModelRuntime
+    scheduler: RuntimeScheduler | None
+    requirements: RuntimeRequirements
+    selection: RuntimeSelection | None = None
+    excluded_node_ids: set[str] = field(default_factory=set)
+    attempts: list[dict[str, Any]] = field(default_factory=list)
+
+
 class LocalCodingAgent:
     def __init__(
         self,
         *,
         agent_id: str,
         name: str,
-        runtime: ModelRuntime,
+        runtime: ModelRuntime | RuntimeScheduler,
         workspace_manager: WorkspaceManager,
         test_config: TestConfig | None = None,
         policy_engine: PolicyEngine | None = None,
         allow_local_commit: bool = True,
         iteration_config: IterationConfig | None = None,
+        runtime_requirements: RuntimeRequirements | None = None,
     ) -> None:
         self.agent_id = agent_id
         self.name = name
@@ -73,6 +89,7 @@ class LocalCodingAgent:
         self.policy_engine = policy_engine or PolicyEngine()
         self.allow_local_commit = allow_local_commit
         self.iteration_config = iteration_config or IterationConfig()
+        self.runtime_requirements = runtime_requirements or RuntimeRequirements()
         self.feedback_builder = FailureFeedbackBuilder()
 
     def identify(self) -> dict[str, str]:
@@ -187,8 +204,35 @@ class LocalCodingAgent:
             raise ValueError("task is missing its requirement or project")
 
         run_id = uuid.uuid4().hex
-        runtime_identity = self.runtime.identify()
-        runtime_id = f"{runtime_identity['type']}:{runtime_identity['model']}"
+        if isinstance(self.runtime, RuntimeScheduler):
+            scheduler: RuntimeScheduler | None = self.runtime
+            runtime: ModelRuntime | None = None
+            runtime_identity = {
+                "type": "runtime_scheduler",
+                "model": "automatic",
+                "node_id": None,
+                "endpoint": None,
+                "mock": None,
+                "backend": None,
+                "transport": None,
+                "stream": None,
+            }
+        else:
+            scheduler = None
+            runtime = self.runtime
+            runtime_identity = runtime.identify()
+        runtime_context = (
+            RuntimeExecutionContext(
+                runtime=runtime,
+                scheduler=None,
+                requirements=self.runtime_requirements,
+            )
+            if runtime is not None
+            else None
+        )
+        runtime_id = (
+            f"{runtime_identity['type']}:{runtime_identity['model']}"
+        )
         runtime_metadata: dict[str, Any] = {
             "runtime_type": runtime_identity["type"],
             "node_id": runtime_identity.get("node_id"),
@@ -227,13 +271,39 @@ class LocalCodingAgent:
             self._authorize("task.execute", "G2_TASK", checks)
             self._authorize("runtime.health_check", "G0_ENVIRONMENT", checks)
             try:
-                runtime_available = self.runtime.health_check()
+                if scheduler is not None:
+                    selection = scheduler.select(self.runtime_requirements)
+                    runtime = selection.runtime
+                    runtime_context = RuntimeExecutionContext(
+                        runtime=runtime,
+                        scheduler=scheduler,
+                        requirements=self.runtime_requirements,
+                        selection=selection,
+                    )
+                    runtime_identity = selection.identity
+                    runtime_id = (
+                        f"{runtime_identity.get('type', 'runtime')}:"
+                        f"{runtime_identity.get('model', 'unknown')}"
+                    )
+                    agent_run.runtime_id = runtime_id
+                    run_record.runtime_id = runtime_id
+                    self._sync_runtime_metadata(
+                        runtime_context,
+                        agent_run,
+                        run_record,
+                        runtime_metadata,
+                    )
+                if runtime_context is None:
+                    raise RuntimeError("runtime execution context was not selected")
+                runtime_available = runtime_context.runtime.health_check()
             except (httpx.HTTPError, RuntimeError) as error:
+                runtime_metadata["error_classification"] = type(error).__name__
+                runtime_metadata["completion_status"] = "error"
                 raise AgentRunFailure(
-                    "configured model runtime is unavailable",
+                    "no configured model runtime satisfies the task requirements",
                     gate_id="G0_ENVIRONMENT",
                 ) from error
-            if not runtime_available:
+            if runtime_context is None or not runtime_available:
                 raise AgentRunFailure(
                     "configured model runtime is unavailable",
                     gate_id="G0_ENVIRONMENT",
@@ -308,8 +378,14 @@ class LocalCodingAgent:
             try:
                 runtime_metadata["started_at"] = datetime.now(UTC).isoformat()
                 runtime_metadata["completion_status"] = "running"
-                patch = self.runtime.generate(prompt)
+                patch = self._generate_with_failover(prompt, runtime_context)
                 runtime_metadata["completion_status"] = "completed"
+                self._sync_runtime_metadata(
+                    runtime_context,
+                    agent_run,
+                    run_record,
+                    runtime_metadata,
+                )
             except (httpx.HTTPError, RuntimeError, ValueError) as error:
                 runtime_metadata["completion_status"] = "error"
                 runtime_metadata["error_classification"] = type(error).__name__
@@ -411,6 +487,7 @@ class LocalCodingAgent:
                     test_result=test_result,
                     git_evidence=git_evidence,
                     run_id=run_id,
+                    runtime_context=runtime_context,
                 )
                 if test_result.passed and git_evidence is not None:
                     try:
@@ -494,8 +571,15 @@ class LocalCodingAgent:
             session.commit()
 
         ended_at = datetime.now(UTC)
+        if runtime_context is not None:
+            self._sync_runtime_metadata(
+                runtime_context,
+                agent_run,
+                run_record,
+                runtime_metadata,
+            )
         reported_runtime_metadata = getattr(
-            self.runtime,
+            runtime_context.runtime if runtime_context is not None else self.runtime,
             "last_execution_metadata",
             None,
         )
@@ -672,6 +756,7 @@ class LocalCodingAgent:
         test_result: TestEvidence,
         git_evidence: GitEvidence | None,
         run_id: str,
+        runtime_context: RuntimeExecutionContext,
     ) -> tuple[TestEvidence, GitEvidence | None]:
         iteration_loop = IterationLoop(run_id, self.iteration_config)
         while not test_result.passed and iteration_loop.should_continue():
@@ -691,7 +776,10 @@ class LocalCodingAgent:
                 session, agent_run, run_record, AgentRunState.RUNNING
             )
             try:
-                patch = self.runtime.generate(combined_prompt)
+                patch = self._generate_with_failover(
+                    combined_prompt,
+                    runtime_context,
+                )
             except (httpx.HTTPError, RuntimeError, ValueError) as error:
                 for record in iteration_loop.records:
                     session.add(record)
@@ -760,6 +848,100 @@ class LocalCodingAgent:
             run_record.iteration_count = iteration_loop.iteration_count
             session.commit()
         return test_result, git_evidence
+
+    def _generate_with_failover(
+        self,
+        prompt: str,
+        context: RuntimeExecutionContext,
+    ) -> str:
+        retries = 0
+        while True:
+            identity = context.runtime.identify()
+            node_id = (
+                context.selection.node_id
+                if context.selection is not None
+                else str(
+                    identity.get("node_id")
+                    or f"{identity.get('type', 'runtime')}:unidentified"
+                )
+            )
+            attempt: dict[str, Any] = {
+                "node_id": node_id,
+                "status": "running",
+            }
+            if context.selection is not None:
+                attempt["selection"] = context.selection.to_evidence()
+            context.attempts.append(attempt)
+            try:
+                output = context.runtime.generate(prompt)
+                attempt["status"] = "completed"
+                return output
+            except (httpx.HTTPError, RuntimeError, ValueError) as error:
+                attempt["status"] = "error"
+                attempt["error_classification"] = type(error).__name__
+                if (
+                    context.scheduler is None
+                    or retries >= self.iteration_config.runtime_retry
+                ):
+                    raise
+                context.excluded_node_ids.add(node_id)
+                retries += 1
+                context.selection = context.scheduler.select(
+                    context.requirements,
+                    exclude_node_ids=frozenset(context.excluded_node_ids),
+                )
+                context.runtime = context.selection.runtime
+
+    @staticmethod
+    def _sync_runtime_metadata(
+        context: RuntimeExecutionContext,
+        agent_run: AgentRun,
+        run_record: RunRecord,
+        runtime_metadata: dict[str, Any],
+    ) -> None:
+        identity = context.runtime.identify()
+        runtime_id = (
+            f"{identity.get('type', 'runtime')}:"
+            f"{identity.get('model', 'unknown')}"
+        )
+        agent_run.runtime_id = runtime_id
+        run_record.runtime_id = runtime_id
+        runtime_metadata.update(
+            {
+                "runtime_type": identity.get("type"),
+                "node_id": (
+                    context.selection.node_id
+                    if context.selection is not None
+                    else identity.get("node_id")
+                ),
+                "endpoint": identity.get("endpoint"),
+                "model": identity.get("model"),
+                "transport": identity.get("transport"),
+                "stream": identity.get("stream"),
+                "mock": (
+                    identity.get("mock")
+                    if identity.get("mock") is not None
+                    else (
+                        context.selection.metrics.mock
+                        if context.selection is not None
+                        else None
+                    )
+                ),
+                "inference_backend": (
+                    identity.get("backend")
+                    or (
+                        context.selection.metrics.inference_backend
+                        if context.selection is not None
+                        else None
+                    )
+                ),
+                "runtime_attempts": context.attempts,
+            }
+        )
+        if context.selection is not None:
+            runtime_metadata["runtime_selection"] = (
+                context.selection.to_evidence()
+            )
 
     def collect_changes(self, workspace: Workspace) -> GitEvidence:
         return GitEvidenceCollector(workspace.repository).collect(workspace.initial_head)

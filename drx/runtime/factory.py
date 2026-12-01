@@ -6,7 +6,9 @@ from drx.audit.logger import AuditLogger
 from drx.runtime.config import RuntimeConfig
 from drx.runtime.http import LocalHTTPRuntime
 from drx.runtime.interface import ModelRuntime
+from drx.runtime.local_ollama import LocalOllamaRuntimeAdapter
 from drx.runtime.remote_gpu import RemoteGpuNodeConfig, RemoteGpuRuntimeAdapter
+from drx.runtime.scheduler import RuntimeScheduler
 
 
 class RuntimeUnavailableError(RuntimeError):
@@ -24,6 +26,20 @@ class RuntimeFactory:
         audit_logger: AuditLogger | None = None,
     ) -> ModelRuntime:
         audit = audit_logger or AuditLogger()
+        if config.type == "local_gpu":
+            runtime = LocalOllamaRuntimeAdapter(config)
+            audit.append(
+                "",
+                "runtime",
+                {
+                    "mode": "local_gpu",
+                    "endpoint": config.endpoint,
+                    "model": config.model,
+                    "mock": False,
+                    "created": True,
+                },
+            )
+            return runtime
         if config.type == "remote_gpu":
             if config.ca_bundle_file is None:
                 raise RuntimeUnavailableError(
@@ -95,3 +111,29 @@ class RuntimeFactory:
                     f"remote GPU runtime unavailable ({type(error).__name__})"
                 ) from error
         raise RuntimeUnavailableError(f"unsupported runtime type: {config.type}")
+
+    @classmethod
+    def create_scheduler(
+        cls,
+        configs: list[RuntimeConfig],
+        *,
+        remote_config: RemoteGpuNodeConfig | None = None,
+        audit_logger: AuditLogger | None = None,
+    ) -> RuntimeScheduler:
+        if not configs:
+            raise RuntimeUnavailableError("at least one runtime must be configured")
+        runtimes: list[ModelRuntime] = []
+        try:
+            for index, config in enumerate(configs):
+                runtimes.append(
+                    cls.create(
+                        config,
+                        remote_config=remote_config if index == 0 else None,
+                        audit_logger=audit_logger,
+                    )
+                )
+            return RuntimeScheduler(runtimes)
+        except (RuntimeError, ValueError, OSError):
+            for runtime in runtimes:
+                runtime.shutdown()
+            raise

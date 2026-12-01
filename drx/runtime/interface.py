@@ -1,7 +1,7 @@
 from collections.abc import Iterator
 from typing import Any, Protocol
 
-from drx.runtime.types import GenerationResult, Message
+from drx.runtime.types import GenerationResult, Message, RuntimeMetrics
 
 
 class ModelRuntime(Protocol):
@@ -12,6 +12,8 @@ class ModelRuntime(Protocol):
     def health_check(self) -> bool: ...
 
     def list_models(self) -> list[dict[str, Any]]: ...
+
+    def metrics(self) -> RuntimeMetrics: ...
 
     def generate(self, prompt: str) -> str: ...
 

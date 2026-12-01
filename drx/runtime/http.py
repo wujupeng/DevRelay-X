@@ -5,7 +5,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from drx.runtime.config import RuntimeConfig
-from drx.runtime.types import GenerationResult, Message, ToolCall
+from drx.runtime.types import GenerationResult, Message, RuntimeMetrics, ToolCall
 
 
 class LocalHTTPRuntime:
@@ -19,7 +19,7 @@ class LocalHTTPRuntime:
         )
 
     def identify(self) -> dict[str, Any]:
-        return {
+        identity = {
             "type": self.config.type,
             "model": self.config.model,
             "endpoint": self.config.endpoint,
@@ -28,6 +28,9 @@ class LocalHTTPRuntime:
             "transport": urlsplit(self.config.endpoint).scheme,
             "stream": "sse",
         }
+        if self.config.node_id is not None:
+            identity["node_id"] = self.config.node_id
+        return identity
 
     def capabilities(self) -> list[str]:
         return ["text-generation", "streaming", "function-calling"]
@@ -42,6 +45,13 @@ class LocalHTTPRuntime:
 
     def list_models(self) -> list[dict[str, Any]]:
         return [{"id": self.config.model, "source": "configured"}]
+
+    def metrics(self) -> RuntimeMetrics:
+        return RuntimeMetrics(
+            model_inventory=(self.config.model,),
+            capabilities=tuple(self.capabilities()),
+            source="configured-runtime",
+        )
 
     def _request_body(
         self,

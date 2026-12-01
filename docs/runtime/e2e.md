@@ -35,6 +35,15 @@ own `127.0.0.1:11434` Ollama API. The isolated backend and stream tests use
 transport fakes and do not establish that a GPU or a production node is
 available.
 
-Use `drx runtime list`, `health`, `models`, and `test` to inspect the configured
-runtime. `test` runs a synthetic prompt and prints metadata, not generated
-content. A passing contract test is not a real A400 acceptance result.
+Use `drx runtime list`, `health`, `models`, `metrics`, and `test` to inspect the
+configured runtime. `drx init --runtime-type local_gpu` configures only the
+loopback Ollama API; it does not expose port 11434 to the LAN. Runtime pools can
+combine this local adapter with Remote GPU nodes. Selection probes model
+availability and observed resource data, and Evidence records the selected node,
+selection metrics, and any explicitly attempted re-selections. A remote
+candidate must report `mock=false`; failures do not fall back to mock inference.
+
+`test` runs a synthetic prompt on the primary configured runtime and prints
+metadata, not generated content. Unit and contract tests use isolated transports;
+they do not contact the `.2` or `.3` machines and are not a real A400 acceptance
+result.

@@ -15,7 +15,12 @@ import httpx
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from drx.runtime.types import GenerationResult, Message
+from drx.runtime.types import (
+    GenerationResult,
+    GpuDeviceMetrics,
+    Message,
+    RuntimeMetrics,
+)
 
 
 class RemoteGpuNodeConfig(BaseModel):
@@ -252,6 +257,84 @@ class RemoteGpuRuntimeAdapter:
 
     def get_metrics(self) -> dict[str, Any]:
         return self._request("GET", "/api/v1/metrics")
+
+    def metrics(self) -> RuntimeMetrics:
+        started = time.perf_counter()
+        payload = self.get_metrics()
+        capabilities = self.get_capabilities()
+        models = self.list_models()
+        hardware = payload.get("hardware")
+        nvidia = (
+            hardware.get("nvidia", hardware.get("gpu"))
+            if isinstance(hardware, dict)
+            else None
+        )
+        raw_devices = (
+            nvidia.get("devices") if isinstance(nvidia, dict) else None
+        )
+        devices: list[GpuDeviceMetrics] = []
+        if isinstance(raw_devices, list):
+            for item in raw_devices:
+                if not isinstance(item, dict):
+                    continue
+                devices.append(
+                    GpuDeviceMetrics(
+                        vendor="NVIDIA",
+                        model=_string_or_none(item.get("name")),
+                        total_vram_bytes=_bytes_from_metric(
+                            item, "memory_total_mib", "memory_bytes"
+                        ),
+                        available_vram_bytes=_bytes_from_metric(
+                            item, "memory_free_mib", "memory_free_bytes"
+                        ),
+                        utilization_percent=_float_or_none(
+                            item.get("utilization_percent")
+                        ),
+                    )
+                )
+        active_requests = _int_or_none(
+            payload.get("active_jobs", payload.get("active_requests"))
+        )
+        concurrency_limit = _int_or_none(
+            capabilities.get("max_concurrent_jobs")
+        )
+        feature_list = capabilities.get("capabilities")
+        context_error = _string_or_none(
+            capabilities.get("context_probe_error")
+        )
+        return RuntimeMetrics(
+            latency_ms=(time.perf_counter() - started) * 1000,
+            gpu_devices=tuple(devices),
+            model_inventory=tuple(
+                model_name
+                for model in models
+                if (
+                    model_name := _string_or_none(
+                        model.get("id", model.get("name"))
+                    )
+                )
+            ),
+            concurrency_limit=concurrency_limit,
+            active_requests=active_requests,
+            capabilities=(
+                tuple(item for item in feature_list if isinstance(item, str))
+                if isinstance(feature_list, list)
+                else ()
+            ),
+            mock=(
+                capabilities.get("mock")
+                if isinstance(capabilities.get("mock"), bool)
+                else None
+            ),
+            inference_backend=_string_or_none(
+                capabilities.get("inference_backend")
+            ),
+            max_context_tokens=_int_or_none(
+                capabilities.get("max_context_tokens")
+            ),
+            context_error_classification=context_error,
+            source="remote-node-api",
+        )
 
     def list_models(self) -> list[dict[str, Any]]:
         payload = self._request("GET", "/api/v1/models")
@@ -634,8 +717,10 @@ class RemoteGpuRuntimeAdapter:
         history: list[Message] | None = None,
     ) -> GenerationResult:
 
-        if tools:
-            raise NotImplementedError("Remote GPU runtime does not support tool calling")
+        if tools or history:
+            raise NotImplementedError(
+                "Remote GPU runtime does not support tools or conversation history"
+            )
         return GenerationResult(content=self.generate(prompt))
 
     def shutdown(self) -> None:
@@ -646,3 +731,31 @@ class RemoteGpuRuntimeAdapter:
 
     def __exit__(self, *_: object) -> None:
         self.shutdown()
+
+
+def _string_or_none(value: object) -> str | None:
+    return value if isinstance(value, str) and value else None
+
+
+def _int_or_none(value: object) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _float_or_none(value: object) -> float | None:
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return float(value)
+    return None
+
+
+def _bytes_from_metric(
+    payload: dict[str, Any],
+    mib_key: str,
+    bytes_key: str,
+) -> int | None:
+    byte_value = _int_or_none(payload.get(bytes_key))
+    if byte_value is not None:
+        return byte_value
+    mib_value = _float_or_none(payload.get(mib_key))
+    if mib_value is not None and mib_value >= 0:
+        return int(mib_value * 1024 * 1024)
+    return None

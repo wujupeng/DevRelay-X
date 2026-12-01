@@ -61,7 +61,7 @@ def _gpu_discovery(
         result = run_command(
             [
                 "nvidia-smi",
-                "--query-gpu=name,memory.total,memory.free,driver_version",
+                "--query-gpu=name,memory.total,memory.free,driver_version,utilization.gpu",
                 "--format=csv,noheader",
             ],
             3,
@@ -76,10 +76,14 @@ def _gpu_discovery(
         return _gpu_unavailable("nvidia-smi could not query GPU devices")
     devices = []
     for line in result.stdout.splitlines():
-        parts = [part.strip() for part in line.split(",", maxsplit=3)]
-        if len(parts) == 4:
+        parts = [part.strip() for part in line.split(",", maxsplit=4)]
+        if len(parts) >= 4:
             total_memory = _mib_bytes(parts[1])
             free_memory = _mib_bytes(parts[2])
+            try:
+                utilization = float(parts[4]) if len(parts) > 4 else None
+            except ValueError:
+                utilization = None
             devices.append(
                 {
                     "name": parts[0],
@@ -88,6 +92,7 @@ def _gpu_discovery(
                     "memory_bytes": total_memory,
                     "memory_free_bytes": free_memory,
                     "driver": parts[3],
+                    "utilization_percent": utilization,
                 }
             )
     cuda_version = None
