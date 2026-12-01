@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from unittest.mock import Mock
+from uuid import uuid4
 
 import httpx
 import pytest
@@ -395,6 +396,7 @@ def test_remote_runtime_agent_run_preserves_backend_truth_and_all_gates(
         token_env_var="DRX_REMOTE_GPU_TOKEN",
     )
     request_ids: list[str] = []
+    pending_jobs: dict[str, dict[str, Any]] = {}
 
     def respond(request: httpx.Request) -> httpx.Response:
         assert request.url.host == "192.168.2.2"
@@ -409,43 +411,63 @@ def test_remote_runtime_agent_run_preserves_backend_truth_and_all_gates(
                     "inference_backend": backend,
                 },
             )
-        assert request.url.path == "/api/v1/inference/stream"
-        payload = json.loads(request.content)
-        request_id = payload["request_id"]
-        request_ids.append(request_id)
-        patch_text = FixtureRuntime().generate(payload["prompt"])
-        events = [
-            (
-                "started",
-                {
+        if request.method == "POST" and request.url.path == "/api/v1/inference":
+            payload = json.loads(request.content)
+            request_id = payload["request_id"]
+            job_id = str(uuid4())
+            request_ids.append(request_id)
+            pending_jobs[job_id] = {
+                "request_id": request_id,
+                "model": model,
+                "mock": mock,
+                "backend": backend,
+                "response": FixtureRuntime().generate(payload["prompt"]),
+            }
+            return httpx.Response(
+                202,
+                json={
                     "request_id": request_id,
-                    "node_id": "Node-002",
+                    "job_id": job_id,
+                    "status": "QUEUED",
                     "model": model,
+                    "response": None,
+                    "usage": None,
+                    "metrics": {"duration_ms": None},
                     "mock": mock,
                     "inference_backend": backend,
+                    "error_code": None,
                 },
-            ),
-            ("token", {"request_id": request_id, "delta": patch_text}),
-            (
-                "completed",
-                {
-                    "request_id": request_id,
-                    "status": "completed",
-                    "mock": mock,
-                    "inference_backend": backend,
-                    "ended_at": datetime.now(UTC).isoformat(),
-                },
-            ),
-        ]
-        body = "".join(
-            f"event: {event}\ndata: {json.dumps(data)}\n\n"
-            for event, data in events
-        )
-        return httpx.Response(
-            200,
-            content=body,
-            headers={"content-type": "text/event-stream"},
-        )
+            )
+        if request.method == "GET" and request.url.path.startswith("/api/v1/jobs/"):
+            job_id = request.url.path.split("/")[4]
+            job = pending_jobs[job_id]
+            completed_at = datetime.now(UTC).isoformat()
+            payload = {
+                "request_id": job["request_id"],
+                "job_id": job_id,
+                "status": "COMPLETED",
+                "model": job["model"],
+                "response": job["response"],
+                "usage": None,
+                "metrics": {"duration_ms": 1},
+                "mock": job["mock"],
+                "inference_backend": job["backend"],
+                "error_code": None,
+                "started_at": completed_at,
+                "completed_at": completed_at,
+            }
+            body = (
+                "event: token\n"
+                f"data: {json.dumps({'text': job['response']})}\n\n"
+                "event: complete\n"
+                f"data: {json.dumps(payload)}\n\n"
+            )
+            return httpx.Response(
+                200,
+                content=body,
+                headers={"content-type": "text/event-stream"},
+            )
+        raise AssertionError(f"unexpected contract path: {request.method} {request.url.path}")
 
     real_client = httpx.Client
 

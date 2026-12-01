@@ -11,6 +11,7 @@ from drx.runtime.remote_gpu import (
     RemoteGpuConnectionError,
     RemoteGpuHttpError,
     RemoteGpuInferenceTimeout,
+    RemoteGpuJobError,
     RemoteGpuNodeConfig,
     RemoteGpuNodeError,
     RemoteGpuRuntimeAdapter,
@@ -18,6 +19,7 @@ from drx.runtime.remote_gpu import (
 
 _TEST_TOKEN = secrets.token_urlsafe(32)
 _REAL_HTTPX_CLIENT = httpx.Client
+_JOB_ID = "7f0d7f0f-68b5-4321-9c95-8dbde43d9910"
 
 
 def build_config(tmp_path: Path, **overrides: object) -> RemoteGpuNodeConfig:
@@ -33,50 +35,52 @@ def build_config(tmp_path: Path, **overrides: object) -> RemoteGpuNodeConfig:
     return RemoteGpuNodeConfig.model_validate(values)
 
 
-def started(
+def job_payload(
     request_id: str,
     *,
-    mock: bool,
-    backend: str,
+    job_id: str = _JOB_ID,
+    status: str = "QUEUED",
     model: str = "qwen2.5-coder:3b",
-) -> str:
-    payload = {
+    mock: bool = False,
+    backend: str = "ollama",
+    response: str | None = None,
+    usage: dict[str, object] | None = None,
+    error_code: str | None = None,
+    duration_ms: int | None = None,
+) -> dict[str, object]:
+    return {
         "request_id": request_id,
-        "node_id": "Node-002",
+        "job_id": job_id,
+        "status": status,
         "model": model,
+        "response": response,
+        "usage": usage,
+        "metrics": {
+            "duration_ms": duration_ms,
+            "gpu_memory_used_mib": None,
+            "resource_metrics_available": False,
+        },
         "mock": mock,
         "inference_backend": backend,
+        "error_code": error_code,
+        "created_at": "2026-12-01T00:00:00+00:00",
+        "started_at": (
+            "2026-12-01T00:00:01+00:00" if status != "QUEUED" else None
+        ),
+        "completed_at": (
+            "2026-12-01T00:00:02+00:00"
+            if status in {"COMPLETED", "FAILED", "CANCELLED", "TIMEOUT"}
+            else None
+        ),
     }
-    return (
-        "event: started\n"
-        f"data: {json.dumps(payload)}\n\n"
-    )
 
 
-def token(request_id: str, delta: str) -> str:
-    return (
-        "event: token\n"
-        f'data: {json.dumps({"request_id": request_id, "delta": delta})}\n\n'
-    )
+def token_event(text: str) -> str:
+    return f"event: token\ndata: {json.dumps({'text': text})}\n\n"
 
 
-def completed(
-    request_id: str,
-    *,
-    mock: bool,
-    backend: str,
-    usage: dict[str, int] | None = None,
-) -> str:
-    payload: dict[str, object] = {
-        "request_id": request_id,
-        "status": "completed",
-        "mock": mock,
-        "inference_backend": backend,
-        "ended_at": "2026-12-01T00:00:00+00:00",
-    }
-    if usage is not None:
-        payload["usage"] = usage
-    return f"event: completed\ndata: {json.dumps(payload)}\n\n"
+def complete_event(payload: dict[str, object]) -> str:
+    return f"event: complete\ndata: {json.dumps(payload)}\n\n"
 
 
 def build_adapter(
@@ -99,102 +103,232 @@ def build_adapter(
         return RemoteGpuRuntimeAdapter(config, auth_token=_TEST_TOKEN)
 
 
-def test_remote_sse_completes_and_records_non_mock_metadata(tmp_path: Path) -> None:
+def test_remote_job_sse_completes_and_records_real_backend_metadata(
+    tmp_path: Path,
+) -> None:
     calls: list[httpx.Request] = []
+    request_ids: list[str] = []
 
     def respond(request: httpx.Request) -> httpx.Response:
         calls.append(request)
-        body = json.loads(request.content)
-        request_id = str(UUID(body["request_id"]))
-        assert request.url.path == "/api/v1/inference/stream"
         assert request.headers["authorization"] == f"Bearer {_TEST_TOKEN}"
-        assert request.headers["accept"] == "text/event-stream"
-        assert body["model"] == "qwen2.5-coder:3b"
-        stream = (
-            started(request_id, mock=False, backend="ollama")
-            + token(request_id, "hello ")
-            + token(request_id, "gpu")
-            + completed(
+        if request.method == "POST" and request.url.path == "/api/v1/inference":
+            body = json.loads(request.content)
+            request_id = str(UUID(body["request_id"]))
+            request_ids.append(request_id)
+            assert request.headers["content-type"] == "application/json"
+            assert body["model"] == "qwen2.5-coder:3b"
+            assert body["prompt"] == "write a program"
+            return httpx.Response(
+                202,
+                json=job_payload(request_id),
+            )
+        if request.method == "GET" and request.url.path == f"/api/v1/jobs/{_JOB_ID}/stream":
+            request_id = request_ids[-1]
+            assert request.headers["accept"] == "text/event-stream"
+            completed = job_payload(
                 request_id,
-                mock=False,
-                backend="ollama",
+                job_id=_JOB_ID,
+                status="COMPLETED",
+                response="hello gpu",
                 usage={"prompt_tokens": 8, "completion_tokens": 2},
+                duration_ms=154,
             )
-        )
-        return httpx.Response(
-            200,
-            content=stream,
-            headers={"content-type": "text/event-stream"},
-        )
-
-    adapter = build_adapter(tmp_path, respond)
-    assert adapter.generate("write a program") == "hello gpu"
-    evidence = adapter.last_execution_metadata
-    assert evidence["runtime_type"] == "remote_gpu"
-    assert evidence["transport"] == "https"
-    assert evidence["stream"] == "sse"
-    assert evidence["mock"] is False
-    assert evidence["inference_backend"] == "ollama"
-    assert evidence["token_usage"] == {"prompt_tokens": 8, "completion_tokens": 2}
-    assert len(calls) == 1
-    adapter.shutdown()
-
-
-def test_remote_metrics_normalize_node_gpu_and_backend_telemetry(
-    tmp_path: Path,
-) -> None:
-    def respond(request: httpx.Request) -> httpx.Response:
-        if request.url.path == "/api/v1/metrics":
+            stream = (
+                token_event("hello ")
+                + token_event("gpu")
+                + complete_event(completed)
+            )
             return httpx.Response(
                 200,
-                json={
-                    "active_jobs": 0,
-                    "hardware": {
-                        "nvidia": {
-                            "devices": [
-                                {
-                                    "name": "NVIDIA RTX A400",
-                                    "memory_total_mib": 4096,
-                                    "memory_free_mib": 3072,
-                                    "utilization_percent": 31,
-                                }
-                            ]
-                        }
-                    },
-                },
+                content=stream,
+                headers={"content-type": "text/event-stream"},
             )
-        if request.url.path == "/api/v1/capabilities":
-            return httpx.Response(
-                200,
-                json={
-                    "mock": False,
-                    "inference_backend": "ollama",
-                    "max_concurrent_jobs": 1,
-                    "max_context_tokens": 32768,
-                    "context_probe_error": None,
-                    "capabilities": ["text-generation", "streaming"],
-                },
-            )
-        if request.url.path == "/api/v1/models":
-            return httpx.Response(
-                200,
-                json={"models": [{"id": "qwen2.5-coder:3b"}]},
-            )
-        raise AssertionError(f"unexpected contract path: {request.url.path}")
+        raise AssertionError(f"unexpected contract request: {request.method} {request.url.path}")
 
     adapter = build_adapter(tmp_path, respond)
     try:
-        metrics = adapter.metrics()
-        assert metrics.mock is False
-        assert metrics.inference_backend == "ollama"
-        assert metrics.model_inventory == ("qwen2.5-coder:3b",)
-        assert metrics.active_requests == 0
-        assert metrics.concurrency_limit == 1
-        assert metrics.max_context_tokens == 32768
-        assert metrics.gpu_devices[0].model == "NVIDIA RTX A400"
-        assert metrics.gpu_devices[0].total_vram_bytes == 4 * 1024**3
-        assert metrics.gpu_devices[0].available_vram_bytes == 3 * 1024**3
-        assert metrics.gpu_devices[0].utilization_percent == 31
+        assert adapter.generate("write a program") == "hello gpu"
+        evidence = adapter.last_execution_metadata
+        assert evidence["runtime_type"] == "remote_gpu"
+        assert evidence["transport"] == "https"
+        assert evidence["stream"] == "sse"
+        assert evidence["request_id"] == request_ids[0]
+        assert evidence["job_id"] == _JOB_ID
+        assert evidence["mock"] is False
+        assert evidence["inference_backend"] == "ollama"
+        assert evidence["token_usage"] == {
+            "prompt_tokens": 8,
+            "completion_tokens": 2,
+        }
+        assert evidence["duration_ms"] == 154
+        assert [request.url.path for request in calls] == [
+            "/api/v1/inference",
+            f"/api/v1/jobs/{_JOB_ID}/stream",
+        ]
+    finally:
+        adapter.shutdown()
+
+
+def test_submission_rejects_missing_job_id(tmp_path: Path) -> None:
+    def respond(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        payload = job_payload(body["request_id"])
+        payload.pop("job_id")
+        return httpx.Response(202, json=payload)
+
+    adapter = build_adapter(tmp_path, respond)
+    try:
+        with pytest.raises(RemoteGpuNodeError, match="valid job ID"):
+            adapter.generate("synthetic")
+        assert adapter.last_execution_metadata["completion_status"] == "error"
+    finally:
+        adapter.shutdown()
+
+
+@pytest.mark.parametrize("status_code", [401, 404])
+def test_submission_http_errors_are_explicit(
+    tmp_path: Path,
+    status_code: int,
+) -> None:
+    def respond(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/api/v1/inference"
+        assert request.headers["authorization"] == f"Bearer {_TEST_TOKEN}"
+        return httpx.Response(status_code)
+
+    adapter = build_adapter(tmp_path, respond)
+    try:
+        with pytest.raises(RemoteGpuHttpError) as error:
+            adapter.generate("synthetic")
+        assert error.value.status_code == status_code
+        assert "/api/v1/inference" in str(error.value)
+    finally:
+        adapter.shutdown()
+
+
+def test_stream_http_404_cancels_the_submitted_job(tmp_path: Path) -> None:
+    cancel_calls: list[str] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/v1/inference":
+            request_id = json.loads(request.content)["request_id"]
+            return httpx.Response(202, json=job_payload(request_id))
+        if request.url.path.endswith("/stream"):
+            return httpx.Response(404)
+        if request.url.path.endswith("/cancel"):
+            cancel_calls.append(request.url.path)
+            request_id = request.url.path.split("/")[-2]
+            return httpx.Response(
+                200,
+                json=job_payload(request_id, status="CANCELLED"),
+            )
+        raise AssertionError(f"unexpected contract request: {request.url.path}")
+
+    adapter = build_adapter(tmp_path, respond)
+    try:
+        with pytest.raises(RemoteGpuHttpError) as error:
+            adapter.generate("synthetic")
+        assert error.value.status_code == 404
+        assert error.value.endpoint == f"/api/v1/jobs/{_JOB_ID}/stream"
+        assert cancel_calls == [f"/api/v1/jobs/{_JOB_ID}/cancel"]
+    finally:
+        adapter.shutdown()
+
+
+def test_completed_http_response_with_failed_job_is_not_success(
+    tmp_path: Path,
+) -> None:
+    request_ids: list[str] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/v1/inference":
+            request_id = json.loads(request.content)["request_id"]
+            request_ids.append(request_id)
+            return httpx.Response(202, json=job_payload(request_id))
+        if request.url.path.endswith("/stream"):
+            request_id = request_ids[-1]
+            failed = job_payload(
+                request_id,
+                status="FAILED",
+                error_code="INFERENCE_RUNTIME_ERROR",
+            )
+            return httpx.Response(
+                200,
+                content=complete_event(failed),
+                headers={"content-type": "text/event-stream"},
+            )
+        raise AssertionError(f"unexpected contract request: {request.url.path}")
+
+    adapter = build_adapter(tmp_path, respond)
+    try:
+        with pytest.raises(RemoteGpuJobError, match="status FAILED"):
+            adapter.generate("synthetic")
+        evidence = adapter.last_execution_metadata
+        assert evidence["completion_status"] == "error"
+        assert evidence["error_classification"] == "INFERENCE_RUNTIME_ERROR"
+    finally:
+        adapter.shutdown()
+
+
+def test_completion_cannot_switch_from_real_to_mock(tmp_path: Path) -> None:
+    request_ids: list[str] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/v1/inference":
+            request_id = json.loads(request.content)["request_id"]
+            request_ids.append(request_id)
+            return httpx.Response(202, json=job_payload(request_id))
+        if request.url.path.endswith("/stream"):
+            mocked = job_payload(
+                request_ids[-1],
+                status="COMPLETED",
+                mock=True,
+                backend="mock",
+                response="not real",
+            )
+            return httpx.Response(
+                200,
+                content=token_event("not real") + complete_event(mocked),
+                headers={"content-type": "text/event-stream"},
+            )
+        raise AssertionError(f"unexpected contract request: {request.url.path}")
+
+    adapter = build_adapter(tmp_path, respond)
+    try:
+        with pytest.raises(RemoteGpuNodeError, match="metadata did not match"):
+            adapter.generate("synthetic")
+        assert adapter.last_execution_metadata["completion_status"] == "error"
+        assert adapter.last_execution_metadata["mock"] is False
+        assert adapter.last_execution_metadata["inference_backend"] == "ollama"
+    finally:
+        adapter.shutdown()
+
+
+def test_request_id_must_match_submitted_job(tmp_path: Path) -> None:
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/v1/inference":
+            request_id = json.loads(request.content)["request_id"]
+            return httpx.Response(202, json=job_payload(request_id))
+        if request.url.path.endswith("/stream"):
+            mismatched = job_payload(
+                str(UUID(int=1)),
+                status="COMPLETED",
+                response="",
+            )
+            return httpx.Response(
+                200,
+                content=complete_event(mismatched),
+                headers={"content-type": "text/event-stream"},
+            )
+        if request.url.path.endswith("/cancel"):
+            request_id = json.loads(request.content).get("request_id", "")
+            return httpx.Response(200, json=job_payload(request_id, status="CANCELLED"))
+        raise AssertionError(f"unexpected contract request: {request.url.path}")
+
+    adapter = build_adapter(tmp_path, respond)
+    try:
+        with pytest.raises(RemoteGpuNodeError, match="request identity"):
+            adapter.generate("synthetic")
     finally:
         adapter.shutdown()
 
@@ -270,127 +404,216 @@ def test_remote_mock_capability_true_overrides_model_metadata(
         adapter.shutdown()
 
 
-def test_mock_sse_remains_explicitly_mock(tmp_path: Path) -> None:
+def test_mock_job_sse_remains_explicitly_mock(tmp_path: Path) -> None:
+    request_ids: list[str] = []
+
     def respond(request: httpx.Request) -> httpx.Response:
-        request_id = json.loads(request.content)["request_id"]
-        stream = (
-            started(
+        if request.url.path == "/api/v1/inference":
+            request_id = json.loads(request.content)["request_id"]
+            request_ids.append(request_id)
+            return httpx.Response(
+                202,
+                json=job_payload(
+                    request_id,
+                    model="mock-only-v1",
+                    mock=True,
+                    backend="mock",
+                ),
+            )
+        if request.url.path.endswith("/stream"):
+            request_id = request_ids[-1]
+            done = job_payload(
                 request_id,
+                model="mock-only-v1",
+                status="COMPLETED",
                 mock=True,
                 backend="mock",
-                model="mock-only-v1",
+                response="MOCK ONLY",
             )
-            + token(request_id, "MOCK ONLY")
-            + completed(request_id, mock=True, backend="mock")
-        )
-        return httpx.Response(
-            200,
-            content=stream,
-            headers={"content-type": "text/event-stream"},
-        )
+            return httpx.Response(
+                200,
+                content=token_event("MOCK ONLY") + complete_event(done),
+                headers={"content-type": "text/event-stream"},
+            )
+        raise AssertionError(f"unexpected contract path: {request.url.path}")
 
     adapter = build_adapter(tmp_path, respond, model_id="mock-only-v1")
-    assert adapter.generate("synthetic") == "MOCK ONLY"
-    assert adapter.last_execution_metadata["mock"] is True
-    assert adapter.last_execution_metadata["inference_backend"] == "mock"
-    assert adapter.last_execution_metadata["token_usage"] is None
-    adapter.shutdown()
+    try:
+        assert adapter.generate("synthetic") == "MOCK ONLY"
+        assert adapter.last_execution_metadata["mock"] is True
+        assert adapter.last_execution_metadata["inference_backend"] == "mock"
+        assert adapter.last_execution_metadata["token_usage"] is None
+    finally:
+        adapter.shutdown()
 
 
-def test_invalid_remote_usage_is_not_written_to_evidence(tmp_path: Path) -> None:
+def test_invalid_remote_usage_is_not_written_to_evidence(
+    tmp_path: Path,
+) -> None:
+    request_ids: list[str] = []
+
     def respond(request: httpx.Request) -> httpx.Response:
-        request_id = json.loads(request.content)["request_id"]
-        stream = (
-            started(request_id, mock=False, backend="ollama")
-            + completed(
+        if request.url.path == "/api/v1/inference":
+            request_id = json.loads(request.content)["request_id"]
+            request_ids.append(request_id)
+            return httpx.Response(202, json=job_payload(request_id))
+        if request.url.path.endswith("/stream"):
+            request_id = request_ids[-1]
+            done = job_payload(
                 request_id,
-                mock=False,
-                backend="ollama",
+                status="COMPLETED",
+                response="",
                 usage={"prompt_tokens": True, "completion_tokens": 2},
             )
-        )
-        return httpx.Response(
-            200,
-            content=stream,
-            headers={"content-type": "text/event-stream"},
-        )
+            return httpx.Response(
+                200,
+                content=complete_event(done),
+                headers={"content-type": "text/event-stream"},
+            )
+        raise AssertionError(f"unexpected contract path: {request.url.path}")
 
     adapter = build_adapter(tmp_path, respond)
-    assert adapter.generate("synthetic") == ""
-    assert adapter.last_execution_metadata["token_usage"] is None
-    adapter.shutdown()
+    try:
+        assert adapter.generate("synthetic") == ""
+        assert adapter.last_execution_metadata["token_usage"] is None
+    finally:
+        adapter.shutdown()
 
 
-def test_sse_interruption_and_malformed_event_fail_closed(tmp_path: Path) -> None:
+def test_sse_interruption_and_malformed_event_fail_closed(
+    tmp_path: Path,
+) -> None:
     cancel_calls = 0
 
     def interrupted(request: httpx.Request) -> httpx.Response:
         nonlocal cancel_calls
+        if request.url.path == "/api/v1/inference":
+            request_id = json.loads(request.content)["request_id"]
+            return httpx.Response(202, json=job_payload(request_id))
+        if request.url.path.endswith("/stream"):
+            return httpx.Response(
+                200,
+                content=token_event("partial"),
+                headers={"content-type": "text/event-stream"},
+            )
         if request.url.path.endswith("/cancel"):
             cancel_calls += 1
-            return httpx.Response(200, json={"cancelled": True})
-        request_id = json.loads(request.content)["request_id"]
-        stream = started(request_id, mock=False, backend="ollama") + token(
-            request_id,
-            "partial",
-        )
-        return httpx.Response(
-            200,
-            content=stream,
-            headers={"content-type": "text/event-stream"},
-        )
+            request_id = request.url.path.split("/")[-2]
+            return httpx.Response(
+                200,
+                json=job_payload(request_id, status="CANCELLED"),
+            )
+        raise AssertionError(f"unexpected contract request: {request.url.path}")
 
     adapter = build_adapter(tmp_path, interrupted)
-    with pytest.raises(RemoteGpuNodeError, match="before a completed event"):
-        adapter.generate("synthetic")
-    assert cancel_calls == 1
-    assert adapter.last_execution_metadata["completion_status"] == "error"
-    adapter.shutdown()
+    try:
+        with pytest.raises(RemoteGpuNodeError, match="before a completed event"):
+            adapter.generate("synthetic")
+        assert cancel_calls == 1
+        assert adapter.last_execution_metadata["completion_status"] == "error"
+    finally:
+        adapter.shutdown()
 
     def malformed(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/v1/inference":
+            request_id = json.loads(request.content)["request_id"]
+            return httpx.Response(202, json=job_payload(request_id))
+        if request.url.path.endswith("/stream"):
+            return httpx.Response(
+                200,
+                content="event: token\ndata: {not-json}\n\n",
+                headers={"content-type": "text/event-stream"},
+            )
         if request.url.path.endswith("/cancel"):
-            return httpx.Response(200, json={"cancelled": True})
-        request_id = json.loads(request.content)["request_id"]
-        stream = started(request_id, mock=False, backend="ollama")
-        stream += "event: token\ndata: {not-json}\n\n"
-        return httpx.Response(
-            200,
-            content=stream,
-            headers={"content-type": "text/event-stream"},
-        )
+            request_id = request.url.path.split("/")[-2]
+            return httpx.Response(
+                200,
+                json=job_payload(request_id, status="CANCELLED"),
+            )
+        raise AssertionError(f"unexpected contract request: {request.url.path}")
 
     adapter = build_adapter(tmp_path, malformed)
-    with pytest.raises(RemoteGpuNodeError, match="malformed JSON"):
-        adapter.generate("synthetic")
-    adapter.shutdown()
+    try:
+        with pytest.raises(RemoteGpuNodeError, match="malformed JSON"):
+            adapter.generate("synthetic")
+    finally:
+        adapter.shutdown()
 
 
-def test_stream_close_requests_remote_cancellation(tmp_path: Path) -> None:
+def test_stream_close_requests_job_cancellation(tmp_path: Path) -> None:
     cancel_calls = 0
 
     def respond(request: httpx.Request) -> httpx.Response:
         nonlocal cancel_calls
+        if request.url.path == "/api/v1/inference":
+            request_id = json.loads(request.content)["request_id"]
+            return httpx.Response(202, json=job_payload(request_id))
+        if request.url.path.endswith("/stream"):
+            return httpx.Response(
+                200,
+                content=token_event("partial"),
+                headers={"content-type": "text/event-stream"},
+            )
         if request.url.path.endswith("/cancel"):
             cancel_calls += 1
-            return httpx.Response(200, json={"cancelled": True})
-        request_id = json.loads(request.content)["request_id"]
-        stream = (
-            started(request_id, mock=False, backend="ollama")
-            + token(request_id, "partial")
-        )
-        return httpx.Response(
-            200,
-            content=stream,
-            headers={"content-type": "text/event-stream"},
-        )
+            request_id = request.url.path.split("/")[-2]
+            return httpx.Response(
+                200,
+                json=job_payload(request_id, status="CANCELLED"),
+            )
+        raise AssertionError(f"unexpected contract request: {request.url.path}")
 
     adapter = build_adapter(tmp_path, respond)
-    generator = adapter.stream_generate("synthetic")
-    assert next(generator) == "partial"
-    generator.close()
-    assert cancel_calls == 1
-    assert adapter.last_execution_metadata["completion_status"] == "cancelled"
-    adapter.shutdown()
+    try:
+        generator = adapter.stream_generate("synthetic")
+        assert next(generator) == "partial"
+        generator.close()
+        assert cancel_calls == 1
+        assert adapter.last_execution_metadata["completion_status"] == "cancelled"
+    finally:
+        adapter.shutdown()
+
+
+def test_explicit_cancel_uses_submitted_job_id(tmp_path: Path) -> None:
+    cancel_calls: list[str] = []
+    request_ids: list[str] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/v1/inference":
+            request_id = json.loads(request.content)["request_id"]
+            request_ids.append(request_id)
+            return httpx.Response(202, json=job_payload(request_id))
+        if request.url.path.endswith("/stream"):
+            request_id = request_ids[-1]
+            cancelled = job_payload(
+                request_id,
+                status="CANCELLED",
+                error_code="CANCELLED_BY_REQUEST",
+            )
+            return httpx.Response(
+                200,
+                content=token_event("partial") + complete_event(cancelled),
+                headers={"content-type": "text/event-stream"},
+            )
+        if request.url.path.endswith("/cancel"):
+            cancel_calls.append(request.url.path)
+            request_id = request.url.path.split("/")[-2]
+            return httpx.Response(
+                200,
+                json=job_payload(request_id, status="CANCELLED"),
+            )
+        raise AssertionError(f"unexpected contract request: {request.url.path}")
+
+    adapter = build_adapter(tmp_path, respond)
+    try:
+        generator = adapter.stream_generate("synthetic")
+        assert next(generator) == "partial"
+        assert adapter.cancel(request_ids[0]) is True
+        assert cancel_calls == [f"/api/v1/jobs/{_JOB_ID}/cancel"]
+        with pytest.raises(RemoteGpuJobError, match="status CANCELLED"):
+            next(generator)
+    finally:
+        adapter.shutdown()
 
 
 def test_timeout_and_remote_error_are_classified(tmp_path: Path) -> None:
@@ -398,43 +621,60 @@ def test_timeout_and_remote_error_are_classified(tmp_path: Path) -> None:
 
     def timeout(request: httpx.Request) -> httpx.Response:
         nonlocal cancel_calls
+        if request.url.path == "/api/v1/inference":
+            request_id = json.loads(request.content)["request_id"]
+            return httpx.Response(202, json=job_payload(request_id))
+        if request.url.path.endswith("/stream"):
+            raise httpx.ReadTimeout("isolated stream timeout")
         if request.url.path.endswith("/cancel"):
             cancel_calls += 1
-            return httpx.Response(200, json={"cancelled": True})
-        raise httpx.ReadTimeout("isolated stream timeout")
+            request_id = request.url.path.split("/")[-2]
+            return httpx.Response(
+                200,
+                json=job_payload(request_id, status="CANCELLED"),
+            )
+        raise AssertionError(f"unexpected contract request: {request.url.path}")
 
     adapter = build_adapter(
         tmp_path,
         timeout,
         read_timeout_seconds=0.01,
     )
-    with pytest.raises(RemoteGpuInferenceTimeout):
-        adapter.generate("synthetic")
-    assert cancel_calls == 1
-    adapter.shutdown()
+    try:
+        with pytest.raises(RemoteGpuInferenceTimeout):
+            adapter.generate("synthetic")
+        assert cancel_calls == 1
+    finally:
+        adapter.shutdown()
 
     def remote_error(request: httpx.Request) -> httpx.Response:
-        request_id = json.loads(request.content)["request_id"]
-        event = started(request_id, mock=False, backend="ollama")
-        payload = {
-            "request_id": request_id,
-            "error_classification": "model_not_found",
-        }
-        event += (
-            "event: error\n"
-            f"data: {json.dumps(payload)}\n\n"
-        )
-        return httpx.Response(
-            200,
-            content=event,
-            headers={"content-type": "text/event-stream"},
-        )
+        if request.url.path == "/api/v1/inference":
+            request_id = json.loads(request.content)["request_id"]
+            request_ids.append(request_id)
+            return httpx.Response(202, json=job_payload(request_id))
+        if request.url.path.endswith("/stream"):
+            request_id = request_ids[-1]
+            event = {
+                "request_id": request_id,
+                "job_id": _JOB_ID,
+                "error_classification": "model_not_found",
+            }
+            stream = f"event: error\ndata: {json.dumps(event)}\n\n"
+            return httpx.Response(
+                200,
+                content=stream,
+                headers={"content-type": "text/event-stream"},
+            )
+        raise AssertionError(f"unexpected contract request: {request.url.path}")
 
+    request_ids: list[str] = []
     adapter = build_adapter(tmp_path, remote_error)
-    with pytest.raises(RemoteGpuNodeError, match="model_not_found"):
-        adapter.generate("synthetic")
-    assert adapter.last_execution_metadata["error_classification"] == "model_not_found"
-    adapter.shutdown()
+    try:
+        with pytest.raises(RemoteGpuJobError, match="model_not_found"):
+            adapter.generate("synthetic")
+        assert adapter.last_execution_metadata["error_classification"] == "model_not_found"
+    finally:
+        adapter.shutdown()
 
 
 def test_tls_failure_auth_http_errors_and_unavailable_node_fail_closed(
@@ -444,26 +684,91 @@ def test_tls_failure_auth_http_errors_and_unavailable_node_fail_closed(
         raise httpx.ConnectError("certificate verify failed")
 
     adapter = build_adapter(tmp_path, tls_failure)
-    with pytest.raises(RemoteGpuConnectionError):
-        adapter.connect()
-    adapter.shutdown()
+    try:
+        with pytest.raises(RemoteGpuConnectionError):
+            adapter.connect()
+    finally:
+        adapter.shutdown()
 
     def unauthorized(_request: httpx.Request) -> httpx.Response:
         return httpx.Response(401)
 
     adapter = build_adapter(tmp_path, unauthorized)
-    with pytest.raises(RemoteGpuHttpError) as error:
-        adapter.connect()
-    assert error.value.status_code == 401
-    adapter.shutdown()
+    try:
+        with pytest.raises(RemoteGpuHttpError) as error:
+            adapter.connect()
+        assert error.value.status_code == 401
+    finally:
+        adapter.shutdown()
 
     def unavailable(_request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("node unavailable")
 
     adapter = build_adapter(tmp_path, unavailable)
-    with pytest.raises(RemoteGpuConnectionError):
-        adapter.connect()
-    adapter.shutdown()
+    try:
+        with pytest.raises(RemoteGpuConnectionError):
+            adapter.connect()
+    finally:
+        adapter.shutdown()
+
+
+def test_remote_metrics_normalize_node_gpu_and_backend_telemetry(
+    tmp_path: Path,
+) -> None:
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/v1/metrics":
+            return httpx.Response(
+                200,
+                json={
+                    "active_jobs": 0,
+                    "hardware": {
+                        "nvidia": {
+                            "devices": [
+                                {
+                                    "name": "NVIDIA RTX A400",
+                                    "memory_total_mib": 4096,
+                                    "memory_free_mib": 3072,
+                                    "utilization_percent": 31,
+                                }
+                            ]
+                        }
+                    },
+                },
+            )
+        if request.url.path == "/api/v1/capabilities":
+            return httpx.Response(
+                200,
+                json={
+                    "mock": False,
+                    "inference_backend": "ollama",
+                    "max_concurrent_jobs": 1,
+                    "max_context_tokens": 32768,
+                    "context_probe_error": None,
+                    "capabilities": ["text-generation", "streaming"],
+                },
+            )
+        if request.url.path == "/api/v1/models":
+            return httpx.Response(
+                200,
+                json={"models": [{"id": "qwen2.5-coder:3b"}]},
+            )
+        raise AssertionError(f"unexpected contract path: {request.url.path}")
+
+    adapter = build_adapter(tmp_path, respond)
+    try:
+        metrics = adapter.metrics()
+        assert metrics.mock is False
+        assert metrics.inference_backend == "ollama"
+        assert metrics.model_inventory == ("qwen2.5-coder:3b",)
+        assert metrics.active_requests == 0
+        assert metrics.concurrency_limit == 1
+        assert metrics.max_context_tokens == 32768
+        assert metrics.gpu_devices[0].model == "NVIDIA RTX A400"
+        assert metrics.gpu_devices[0].total_vram_bytes == 4 * 1024**3
+        assert metrics.gpu_devices[0].available_vram_bytes == 3 * 1024**3
+        assert metrics.gpu_devices[0].utilization_percent == 31
+    finally:
+        adapter.shutdown()
 
 
 def test_remote_config_requires_https_private_ip_port_and_ca(tmp_path: Path) -> None:

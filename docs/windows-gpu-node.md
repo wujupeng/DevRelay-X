@@ -84,13 +84,16 @@ The service exposes only the following authenticated routes:
 - `POST /api/v1/inference/stream`
 - `POST /api/v1/inference/{request_id}/cancel`
 - `GET /api/v1/jobs/{job_id}`
+- `GET /api/v1/jobs/{job_id}/stream`
 - `POST /api/v1/jobs/{job_id}/cancel`
 - `POST /api/v1/node/drain`
 - `POST /api/v1/node/resume`
 
-The stream route returns the versioned SSE contract described in
-[relay protocol](./relay-protocol.md). The legacy queued inference route remains
-available and reports its backend and mock status. Requests are size-limited,
+`RemoteGpuRuntimeAdapter` submits through `POST /api/v1/inference` and streams
+the resulting job through `GET /api/v1/jobs/{job_id}/stream`, as described in
+[relay protocol](./relay-protocol.md). The direct inference stream route is
+available on Node builds that implement it, but is not required by the adapter.
+The queued route reports its backend and mock status. Requests are size-limited,
 rate-limited per allowed source, bounded by configured timeouts, and
 deduplicated by `request_id`. No shell, arbitrary file, proxy, or Ollama route
 is provided. GPU metrics are live `nvidia-smi` observations when available;

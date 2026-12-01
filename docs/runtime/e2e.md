@@ -28,8 +28,10 @@ environment. `drx config validate` validates the URL, model, bounds, token
 environment-variable name, and CA file without contacting the node.
 
 The remote adapter uses HTTPS with certificate verification and Bearer
-authentication, and consumes the Node's `text/event-stream` events. Runtime
-failures do not fall back to local or mock inference. The Node defaults to
+authentication. It submits a job to `POST /api/v1/inference`, then consumes the
+job's actual `text/event-stream` from `GET /api/v1/jobs/{job_id}/stream`.
+Request/job identity and the final job status are validated; runtime failures
+do not fall back to local or mock inference. The Node defaults to
 `inference_backend: mock`; selecting `ollama` explicitly makes it call only its
 own `127.0.0.1:11434` Ollama API. The isolated backend and stream tests use
 transport fakes and do not establish that a GPU or a production node is
