@@ -184,9 +184,12 @@ class RemoteGpuRuntimeAdapter:
     def get_runtime_details(self) -> dict[str, Any]:
         health = self.connect()
         capabilities = self.get_capabilities()
+        mock = capabilities.get("mock")
+        if not isinstance(mock, bool):
+            mock = self._configured_model_mock(self.list_models())
         return {
             "node_id": health["node_id"],
-            "mock": capabilities.get("mock"),
+            "mock": mock,
             "backend": capabilities.get("inference_backend"),
             "transport": "https",
             "stream": "sse",
@@ -258,11 +261,22 @@ class RemoteGpuRuntimeAdapter:
     def get_metrics(self) -> dict[str, Any]:
         return self._request("GET", "/api/v1/metrics")
 
+    def _configured_model_mock(self, models: list[dict[str, Any]]) -> bool | None:
+        for model in models:
+            model_id = _string_or_none(model.get("id", model.get("name")))
+            if model_id == self.config.model_id:
+                mock = model.get("mock")
+                return mock if isinstance(mock, bool) else None
+        return None
+
     def metrics(self) -> RuntimeMetrics:
         started = time.perf_counter()
         payload = self.get_metrics()
         capabilities = self.get_capabilities()
         models = self.list_models()
+        mock = capabilities.get("mock")
+        if not isinstance(mock, bool):
+            mock = self._configured_model_mock(models)
         hardware = payload.get("hardware")
         nvidia = (
             hardware.get("nvidia", hardware.get("gpu"))
@@ -321,11 +335,7 @@ class RemoteGpuRuntimeAdapter:
                 if isinstance(feature_list, list)
                 else ()
             ),
-            mock=(
-                capabilities.get("mock")
-                if isinstance(capabilities.get("mock"), bool)
-                else None
-            ),
+            mock=mock if isinstance(mock, bool) else None,
             inference_backend=_string_or_none(
                 capabilities.get("inference_backend")
             ),

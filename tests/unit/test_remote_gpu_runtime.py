@@ -199,6 +199,77 @@ def test_remote_metrics_normalize_node_gpu_and_backend_telemetry(
         adapter.shutdown()
 
 
+def test_remote_mock_status_uses_configured_model_when_capabilities_are_unknown(
+    tmp_path: Path,
+) -> None:
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/v1/health":
+            return httpx.Response(
+                200,
+                json={"status": "ok", "node_id": "Node-002"},
+            )
+        if request.url.path == "/api/v1/capabilities":
+            return httpx.Response(
+                200,
+                json={
+                    "mock": None,
+                    "inference_backend": "ollama",
+                    "max_concurrent_jobs": 1,
+                },
+            )
+        if request.url.path == "/api/v1/metrics":
+            return httpx.Response(200, json={"active_jobs": 0, "hardware": {}})
+        if request.url.path == "/api/v1/models":
+            return httpx.Response(
+                200,
+                json={
+                    "models": [
+                        {
+                            "id": "qwen2.5-coder:3b",
+                            "mock": False,
+                            "backend": "ollama",
+                        }
+                    ]
+                },
+            )
+        raise AssertionError(f"unexpected contract path: {request.url.path}")
+
+    adapter = build_adapter(tmp_path, respond)
+    try:
+        details = adapter.get_runtime_details()
+        metrics = adapter.metrics()
+        assert details["mock"] is False
+        assert metrics.mock is False
+        assert metrics.inference_backend == "ollama"
+    finally:
+        adapter.shutdown()
+
+
+def test_remote_mock_capability_true_overrides_model_metadata(
+    tmp_path: Path,
+) -> None:
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/v1/metrics":
+            return httpx.Response(200, json={"active_jobs": 0, "hardware": {}})
+        if request.url.path == "/api/v1/capabilities":
+            return httpx.Response(
+                200,
+                json={"mock": True, "inference_backend": "mock"},
+            )
+        if request.url.path == "/api/v1/models":
+            return httpx.Response(
+                200,
+                json={"models": [{"id": "qwen2.5-coder:3b", "mock": False}]},
+            )
+        raise AssertionError(f"unexpected contract path: {request.url.path}")
+
+    adapter = build_adapter(tmp_path, respond)
+    try:
+        assert adapter.metrics().mock is True
+    finally:
+        adapter.shutdown()
+
+
 def test_mock_sse_remains_explicitly_mock(tmp_path: Path) -> None:
     def respond(request: httpx.Request) -> httpx.Response:
         request_id = json.loads(request.content)["request_id"]
