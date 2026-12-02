@@ -61,3 +61,5 @@ Testing/
 !drx/testing/
 !drx/testing/*.py
 .cache/
+node_modules/
+target/
