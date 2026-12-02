@@ -1,7 +1,7 @@
 # DRX v0.3.0 API Capability Inventory
 
 **Source baseline:** tag `v0.2.0`, commit
-`b3d2bafd9ec8de4f473cc395f73c3e420be58b48`.  
+`b3d2bafd9ec8de4f473cc395f73c3e420be58b48`.
 **Inventory scope:** the DevRelay-X Control Plane API plus explicitly separate
 CLI and Windows GPU Node capabilities. Candidate GUI endpoint groups in the
 task brief are not assumed to exist.

@@ -1,13 +1,13 @@
 # DRX v0.3.0 Repository Audit
 
-**Task:** DRX-V030-WORKBENCH-001  
-**Audit date:** 2026-12-02  
-**Source baseline:** tag `v0.2.0`, commit `b3d2bafd9ec8de4f473cc395f73c3e420be58b48`  
-**Audit branch:** `feature/v0.3.0-visual-workbench`  
-**Branch created:** `2026-12-02T14:18:31+08:00` from `v0.2.0`  
-**Initial worktree:** clean at the source baseline  
-**Baseline tests:** `281 passed, 7 skipped`; the Starlette TestClient emitted one deprecation warning.  
-**Scope:** source inspection only. No desktop UI or GUI API is claimed as implemented by this audit.
+- **Task:** DRX-V030-WORKBENCH-001
+- **Audit date:** 2026-12-02
+- **Source baseline:** tag `v0.2.0`, commit `b3d2bafd9ec8de4f473cc395f73c3e420be58b48`
+- **Audit branch:** `feature/v0.3.0-visual-workbench`
+- **Branch created:** `2026-12-02T14:18:31+08:00` from `v0.2.0`
+- **Initial worktree:** clean at the source baseline
+- **Baseline tests:** `281 passed, 7 skipped`; the Starlette TestClient emitted one deprecation warning.
+- **Scope:** source inspection only. No desktop UI or GUI API is claimed as implemented by this audit.
 
 ## Repository shape and entry points
 
