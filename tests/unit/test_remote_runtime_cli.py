@@ -339,3 +339,26 @@ def test_agent_run_passes_configured_iteration_settings(
     assert result.exit_code == 0, result.output
     assert captured["iteration_config"].enabled is True
     assert captured["iteration_config"].max_iterations == 3
+
+
+def test_agent_capabilities_allow_configured_iteration_retry(
+    tmp_path: Path,
+) -> None:
+    agent = cli.LocalCodingAgent(
+        agent_id="agent",
+        name="Agent",
+        runtime=CliRuntime(),
+        workspace_manager=cli.WorkspaceManager(
+            tmp_path / "workspaces",
+            control_repository=tmp_path / "control",
+        ),
+    )
+    policy = cli.PolicyEngine(allowed_actions=cli.PolicyEngine.REGISTERED_ACTIONS)
+
+    result = policy.evaluate(
+        "iteration.retry",
+        capabilities=agent.capabilities(),
+        passed_gates={"G3_EXECUTION"},
+    )
+
+    assert result.allowed is True

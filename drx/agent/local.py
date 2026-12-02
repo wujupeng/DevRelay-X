@@ -107,6 +107,10 @@ class LocalCodingAgent:
                 AgentCapability("test-execution", "Executes the configured Python test suite"),
                 AgentCapability("git-evidence", "Collects status, diff, and commit evidence"),
                 AgentCapability("git-commit", "Creates a managed local Git commit"),
+                AgentCapability(
+                    "iteration-retry",
+                    "Retries failed tests within the configured iteration limit",
+                ),
             )
         )
 
