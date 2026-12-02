@@ -49,7 +49,7 @@ class GitEvidenceCollector:
         self._run("clean", "-fd")
 
     def write_files(self, output: str) -> list[str]:
-        """Parse file blocks, stripping complete outer fences from new files."""
+        """Parse file blocks, accepting implicit boundaries and outer code fences."""
         self._run("config", "core.autocrlf", "false")
         output = output.replace("\r\n", "\n").replace("\r", "\n")
         lines = output.splitlines()
@@ -62,11 +62,13 @@ class GitEvidenceCollector:
                 file_marker_path = line[len("===FILE:"):].rstrip()[:-3].strip()
                 i += 1
                 content_lines: list[str] = []
-                while i < len(lines) and lines[i].strip() != "===ENDFILE===":
+                while i < len(lines):
+                    if lines[i].strip() == "===ENDFILE===" or lines[i].startswith(
+                        ("===FILE:", "===INSERT:")
+                    ):
+                        break
                     content_lines.append(lines[i])
                     i += 1
-                if i == len(lines):
-                    raise ValueError("unterminated ===FILE:...=== block")
                 if (
                     len(content_lines) >= 2
                     and content_lines[0].strip().startswith("```")
@@ -74,7 +76,8 @@ class GitEvidenceCollector:
                 ):
                     content_lines = content_lines[1:-1]
                 files.append((file_marker_path, "\n".join(content_lines) + "\n"))
-                i += 1
+                if i < len(lines) and lines[i].strip() == "===ENDFILE===":
+                    i += 1
             elif line.startswith("===INSERT:") and line.rstrip().endswith("==="):
                 insert_marker_path = line[len("===INSERT:"):].rstrip()[:-3].strip()
                 i += 1
