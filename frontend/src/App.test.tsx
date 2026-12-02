@@ -3,9 +3,34 @@ import { MantineProvider } from "@mantine/core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
 
+const tauriMockState = vi.hoisted(() => ({ desktop: false }));
+const mockInvoke = vi.hoisted(() => vi.fn());
+
 vi.mock("@tauri-apps/api/core", () => ({
-  invoke: vi.fn(),
-  isTauri: () => false,
+  invoke: mockInvoke,
+  isTauri: () => tauriMockState.desktop,
+}));
+
+vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({
+  writeText: vi.fn(),
+}));
+
+vi.mock("@monaco-editor/react", () => ({
+  default: ({
+    value,
+    onChange,
+  }: {
+    value: string;
+    onChange: (value: string) => void;
+  }) => (
+    <textarea
+      aria-label="Code editor"
+      value={value}
+      onChange={(event) => onChange(event.currentTarget.value)}
+    />
+  ),
+  DiffEditor: () => <div data-testid="monaco-diff-editor" />,
+  loader: { config: vi.fn() },
 }));
 
 function renderWorkbench() {
@@ -19,15 +44,81 @@ function renderWorkbench() {
 describe("workbench shell", () => {
   beforeEach(() => {
     window.localStorage.clear();
+    tauriMockState.desktop = false;
+    mockInvoke.mockReset();
   });
 
-  it("shows feature areas as unavailable instead of fabricated data", async () => {
+  it("does not fabricate project data in browser preview", async () => {
     renderWorkbench();
 
-    expect(await screen.findByText(/项目发现与安全工作区浏览/)).toBeInTheDocument();
+    expect(await screen.findByText(/请在 DevRelay-X 桌面应用中使用本地项目功能/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "任务" }));
     expect(screen.getByRole("heading", { name: "任务" })).toBeInTheDocument();
     expect(within(screen.getByRole("main")).getByText(/Agent 会话和任务执行尚未接入/)).toBeInTheDocument();
+  });
+
+  it("loads real project files through the native IPC boundary and saves with the read hash", async () => {
+    tauriMockState.desktop = true;
+    const project = {
+      project: {
+        id: "project-1",
+        name: "sample",
+        path: "C:\\work\\sample",
+        projectType: "Python",
+        favorite: false,
+        lastOpenedAt: 1,
+      },
+      available: true,
+      isGitRepository: true,
+      branch: "feature/test",
+      changedFiles: 0,
+      addedFiles: 0,
+      deletedFiles: 0,
+      untrackedFiles: 0,
+    };
+    const openedFile = {
+      path: "README.md",
+      content: "disk content",
+      hash: "source-hash",
+      lineEnding: "lf",
+      bom: false,
+    };
+    mockInvoke.mockImplementation(async (command: string, args?: { content?: string }) => {
+      switch (command) {
+        case "check_backend":
+          return { connected: true, detail: "health ok" };
+        case "list_projects":
+          return [project];
+        case "get_project_ignored_directories":
+          return [".git", "node_modules"];
+        case "list_project_directory":
+          return { entries: [{ name: "README.md", path: "README.md", kind: "file", symlink: false }], nextCursor: null };
+        case "get_project_git_snapshot":
+          return { isGitRepository: true, branch: "feature/test", changes: [] };
+        case "read_project_file":
+          return openedFile;
+        case "save_project_file":
+          return { ...openedFile, content: args?.content ?? "", hash: "saved-hash" };
+        default:
+          throw new Error(`Unexpected IPC command: ${command}`);
+      }
+    });
+
+    renderWorkbench();
+    fireEvent.click(await screen.findByRole("button", { name: "打开资源管理器" }));
+    fireEvent.click(await screen.findByRole("button", { name: "README.md" }));
+
+    const editor = await screen.findByRole("textbox", { name: "Code editor" });
+    expect(editor).toHaveValue("disk content");
+    fireEvent.change(editor, { target: { value: "edited on disk" } });
+    fireEvent.keyDown(window, { key: "s", ctrlKey: true });
+
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith(
+        "save_project_file",
+        expect.objectContaining({ expectedHash: "source-hash", content: "edited on disk" }),
+      );
+    });
   });
 
   it("persists non-secret language and theme preferences across mounts", async () => {

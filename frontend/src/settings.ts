@@ -6,8 +6,8 @@ export interface AppSettings {
   language: Language;
   backendUrl: string;
   model: string;
-  projectRoot: string;
   defaultWorkspace: string;
+  editorFontSize: number;
   logLevel: "error" | "warning" | "info" | "debug";
   terminalShell: string;
 }
@@ -17,8 +17,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   language: "zh-CN",
   backendUrl: "http://127.0.0.1:8000",
   model: "",
-  projectRoot: "",
   defaultWorkspace: "",
+  editorFontSize: 14,
   logLevel: "info",
   terminalShell: "",
 };
@@ -37,9 +37,12 @@ function decodeSettings(value: unknown): AppSettings {
     language: value.language === "en-US" ? "en-US" : DEFAULT_SETTINGS.language,
     backendUrl: typeof value.backendUrl === "string" ? value.backendUrl : DEFAULT_SETTINGS.backendUrl,
     model: typeof value.model === "string" ? value.model : DEFAULT_SETTINGS.model,
-    projectRoot: typeof value.projectRoot === "string" ? value.projectRoot : DEFAULT_SETTINGS.projectRoot,
     defaultWorkspace:
       typeof value.defaultWorkspace === "string" ? value.defaultWorkspace : DEFAULT_SETTINGS.defaultWorkspace,
+    editorFontSize:
+      typeof value.editorFontSize === "number" && Number.isInteger(value.editorFontSize)
+        ? Math.min(32, Math.max(10, value.editorFontSize))
+        : DEFAULT_SETTINGS.editorFontSize,
     logLevel:
       value.logLevel === "error" || value.logLevel === "warning" || value.logLevel === "debug"
         ? value.logLevel

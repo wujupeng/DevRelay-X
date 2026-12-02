@@ -9,6 +9,7 @@ import {
   IconDatabase,
   IconFolder,
   IconGitBranch,
+  IconGitCompare,
   IconLayoutSidebarLeftCollapse,
   IconLayoutSidebarRightCollapse,
   IconMessage,
@@ -27,9 +28,10 @@ import {
   type Language,
   type ThemePreference,
 } from "./settings";
+import ProjectWorkspace, { type ProjectSummary } from "./ProjectWorkspace";
 import "./App.css";
 
-type ViewId = "projects" | "editor" | "tasks" | "runs" | "runtime" | "evidence" | "settings";
+type ViewId = "projects" | "editor" | "diff" | "tasks" | "runs" | "runtime" | "evidence" | "settings";
 type BackendState = "checking" | "connected" | "unavailable";
 type BackendStatus = { state: BackendState; detail: string };
 
@@ -39,6 +41,7 @@ const translations = {
     workspace: "研发工作台",
     projects: "项目",
     editor: "代码编辑器",
+    diff: "Git 变更",
     tasks: "任务",
     runs: "运行记录",
     runtime: "运行时",
@@ -68,7 +71,7 @@ const translations = {
     checking: "检查中…",
     noBackendApi: "当前后端仅提供 /health；项目、任务和运行 API 尚未实现。",
     developing: "开发中",
-    noProjectApi: "尚无项目列表 API，未显示模拟项目。",
+    noProjectApi: "通过系统目录选择器打开本地项目。",
     noAgentApi: "Agent 会话和任务执行尚未接入，不会显示模拟对话。",
     noRuntimeApi: "运行时清单 API 尚未接入。",
     noEvidenceApi: "证据查询 API 尚未接入。",
@@ -84,7 +87,7 @@ const translations = {
     english: "English",
     backendUrl: "本地后端地址",
     model: "默认模型",
-    projectRoot: "项目根目录",
+    projectRoot: "项目目录",
     workspaceRoot: "默认工作区目录",
     logLevel: "日志级别",
     terminalShell: "终端 Shell",
@@ -93,7 +96,8 @@ const translations = {
     browserMode: "浏览器预览模式：桌面 IPC 和本地后端检查不可用。",
     status: "状态",
     noFile: "未打开文件",
-    fileApiLater: "安全文件浏览和编辑将在项目 API 完成后开放。",
+    fileApiLater: "编辑器支持真实文件读写和冲突检测。",
+    editorFontSize: "编辑器字体大小",
     backendBadge: "后端",
     branch: "分支",
     noWorkspace: "未连接工作区",
@@ -109,6 +113,7 @@ const translations = {
     workspace: "Workbench",
     projects: "Projects",
     editor: "Editor",
+    diff: "Git changes",
     tasks: "Tasks",
     runs: "Run history",
     runtime: "Runtime",
@@ -138,7 +143,7 @@ const translations = {
     checking: "Checking…",
     noBackendApi: "The backend currently exposes only /health; project, task, and run APIs are not implemented.",
     developing: "In development",
-    noProjectApi: "No project-list API yet; no sample projects are shown.",
+    noProjectApi: "Open local projects with the native folder picker.",
     noAgentApi: "Agent sessions and task execution are not connected; no sample chat is shown.",
     noRuntimeApi: "Runtime inventory API is not connected yet.",
     noEvidenceApi: "Evidence query API is not connected yet.",
@@ -154,7 +159,7 @@ const translations = {
     english: "English",
     backendUrl: "Local backend URL",
     model: "Default model",
-    projectRoot: "Project root",
+    projectRoot: "Project directory",
     workspaceRoot: "Default workspace directory",
     logLevel: "Log level",
     terminalShell: "Terminal shell",
@@ -163,7 +168,8 @@ const translations = {
     browserMode: "Browser preview: desktop IPC and local backend checks are unavailable.",
     status: "Status",
     noFile: "No file open",
-    fileApiLater: "Safe file browsing and editing will be enabled after the project API is implemented.",
+    fileApiLater: "The editor reads and saves real files with conflict detection.",
+    editorFontSize: "Editor font size",
     backendBadge: "Backend",
     branch: "Branch",
     noWorkspace: "No workspace connected",
@@ -193,6 +199,7 @@ async function readBackendStatus(baseUrl: string, browserMessage: string): Promi
 const viewIcons = {
   projects: IconFolder,
   editor: IconCode,
+  diff: IconGitCompare,
   tasks: IconPlayerPlay,
   runs: IconActivity,
   runtime: IconDatabase,
@@ -215,6 +222,7 @@ function App() {
   const [assistantWidth, setAssistantWidth] = useState(340);
   const [backendState, setBackendState] = useState<BackendState>("checking");
   const [backendDetail, setBackendDetail] = useState("");
+  const [activeProject, setActiveProject] = useState<ProjectSummary | null>(null);
   const text = translations[settings.language];
   const [systemPrefersDark, setSystemPrefersDark] = useState(
     () => window.matchMedia("(prefers-color-scheme: dark)").matches,
@@ -275,6 +283,7 @@ function App() {
   const labels = {
     projects: text.projects,
     editor: text.editor,
+    diff: text.diff,
     tasks: text.tasks,
     runs: text.runs,
     runtime: text.runtime,
@@ -289,6 +298,8 @@ function App() {
     setBackendState(result.state);
     setBackendDetail(result.detail);
   };
+  const projectArea = activeView === "projects" || activeView === "editor" || activeView === "diff";
+  const leftPanelVisible = leftOpen && !projectArea;
 
   return (
     <div className="workbench" data-theme={activeTheme}>
@@ -334,18 +345,18 @@ function App() {
       </header>
 
       <div
-        className="workspace-grid"
+        className={`workspace-grid ${projectArea ? "project-layout" : ""}`}
         style={{
           gridTemplateColumns: [
             "52px",
-            ...(leftOpen ? [`${leftWidth}px`, "5px"] : []),
+            ...(leftPanelVisible ? [`${leftWidth}px`, "5px"] : []),
             "minmax(320px, 1fr)",
             ...(assistantOpen ? ["5px", `${assistantWidth}px`] : []),
           ].join(" "),
         }}
       >
         <nav className="activity-rail" aria-label={text.workspace}>
-          {(["projects", "editor", "tasks", "runs", "runtime", "evidence"] as ViewId[]).map((view) => {
+          {(["projects", "editor", "diff", "tasks", "runs", "runtime", "evidence"] as ViewId[]).map((view) => {
             const Icon = viewIcons[view];
             return (
               <button
@@ -372,7 +383,7 @@ function App() {
           </button>
         </nav>
 
-        {leftOpen && (
+        {leftPanelVisible && (
           <>
             <aside className="explorer-panel">
               <div className="panel-heading">
@@ -388,20 +399,12 @@ function App() {
               </div>
               <div className="explorer-body">
                 <div className="section-label">{labels[activeView].toUpperCase()}</div>
-                {activeView === "projects" || activeView === "editor" ? (
-                  <div className="empty-explorer">
-                    <IconFolder size={28} stroke={1.4} />
-                    <strong>{text.chooseProject}</strong>
-                    <p>{text.chooseProjectDescription}</p>
-                  </div>
-                ) : (
-                  <div className="explorer-feature">
-                    <Badge className="developing-badge" variant="light">
-                      {text.developing}
-                    </Badge>
-                    <p>{labels[activeView]}</p>
-                  </div>
-                )}
+                <div className="explorer-feature">
+                  <Badge className="developing-badge" variant="light">
+                    {text.developing}
+                  </Badge>
+                  <p>{labels[activeView]}</p>
+                </div>
               </div>
               <div className="explorer-bottom">
                 <button type="button" className="bottom-link" onClick={() => setActiveView("settings")}>
@@ -415,7 +418,7 @@ function App() {
         )}
 
         <main className="main-content">
-          <div className="editor-tabs">
+          {!projectArea && <div className="editor-tabs">
             <div className="tab active">
               <IconCode size={15} />
               <span>{activeView === "settings" ? text.settings : text.chooseProject}</span>
@@ -436,7 +439,7 @@ function App() {
                 <IconTerminal2 size={17} />
               </button>
             </div>
-          </div>
+          </div>}
           {activeView === "settings" ? (
             <SettingsView
               settings={settings}
@@ -447,12 +450,13 @@ function App() {
               onChange={patchSetting}
               onCheckBackend={checkBackend}
             />
-          ) : activeView === "projects" || activeView === "editor" ? (
-            <WelcomeView
-              text={text}
-              backendState={backendState}
-              backendDetail={backendDetail}
-              onSettings={() => setActiveView("settings")}
+          ) : projectArea ? (
+            <ProjectWorkspace
+              view={activeView as "projects" | "editor" | "diff"}
+              language={settings.language}
+              editorFontSize={settings.editorFontSize}
+              onViewChange={setActiveView}
+              onProjectStatus={setActiveProject}
             />
           ) : (
             <FeaturePlaceholder view={activeView} label={labels[activeView]} text={text} />
@@ -515,7 +519,7 @@ function App() {
         <div className="status-group">
           <span className="status-item">
             <IconGitBranch size={13} />
-            {text.noWorkspace}
+            {activeProject?.branch ?? activeProject?.project.path ?? text.noWorkspace}
           </span>
           <span className={`status-item backend-status ${backendState}`}>
             {backendState === "connected" ? <IconActivity size={13} /> : <IconAlertCircle size={13} />}
@@ -529,49 +533,6 @@ function App() {
 }
 
 type ViewText = typeof translations[Language];
-
-function WelcomeView({
-  text,
-  backendState,
-  backendDetail,
-  onSettings,
-}: {
-  text: ViewText;
-  backendState: BackendState;
-  backendDetail: string;
-  onSettings: () => void;
-}) {
-  return (
-    <section className="welcome-view">
-      <div className="welcome-card">
-        <div className="welcome-logo">
-          <span />
-          <span />
-        </div>
-        <p className="eyebrow">{text.workspace}</p>
-        <h1>{text.readyTitle}</h1>
-        <p className="welcome-description">{text.readyDescription}</p>
-        <div className="welcome-status">
-          <div className={`connection-indicator ${backendState}`} />
-          <div>
-            <strong>{text.backend}</strong>
-            <span>{backendDetail || (backendState === "connected" ? text.backendConnectedDetail : text.backendNotStarted)}</span>
-          </div>
-          <Badge className={`state-badge ${backendState}`} variant="light">
-            {backendState === "connected" ? text.backendConnected : backendState === "checking" ? text.backendChecking : text.backendUnavailable}
-          </Badge>
-        </div>
-        <div className="welcome-callout">
-          <IconAlertCircle size={17} />
-          <span>{text.noBackendApi}</span>
-        </div>
-        <Button className="settings-button" onClick={onSettings} variant="default" leftSection={<IconSettings size={16} />}>
-          {text.settings}
-        </Button>
-      </div>
-    </section>
-  );
-}
 
 function FeaturePlaceholder({
   view,
@@ -702,14 +663,6 @@ function SettingsView({
         </div>
         <div className="settings-fields two-columns">
           <label className="field">
-            <span>{text.projectRoot}</span>
-            <input
-              value={settings.projectRoot}
-              onChange={(event) => onChange("projectRoot", event.currentTarget.value)}
-              placeholder={text.notConfigured}
-            />
-          </label>
-          <label className="field">
             <span>{text.workspaceRoot}</span>
             <input
               value={settings.defaultWorkspace}
@@ -755,6 +708,17 @@ function SettingsView({
               value={settings.terminalShell}
               onChange={(event) => onChange("terminalShell", event.currentTarget.value)}
               placeholder={text.notConfigured}
+            />
+          </label>
+          <label className="field">
+            <span>{text.editorFontSize}</span>
+            <input
+              type="number"
+              min={10}
+              max={32}
+              step={1}
+              value={settings.editorFontSize}
+              onChange={(event) => onChange("editorFontSize", Number(event.currentTarget.value))}
             />
           </label>
         </div>

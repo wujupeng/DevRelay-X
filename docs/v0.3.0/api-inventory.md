@@ -1,10 +1,10 @@
 # DRX v0.3.0 API Capability Inventory
 
-**Source baseline:** tag `v0.2.0`, commit
+**Control Plane HTTP source baseline:** tag `v0.2.0`, commit
 `b3d2bafd9ec8de4f473cc395f73c3e420be58b48`.
-**Inventory scope:** the DevRelay-X Control Plane API plus explicitly separate
-CLI and Windows GPU Node capabilities. Candidate GUI endpoint groups in the
-task brief are not assumed to exist.
+**Inventory scope:** the Python Control Plane HTTP API, the separate Tauri P2
+desktop IPC surface, CLI, and Windows GPU Node capabilities. Tauri commands
+are native IPC, not HTTP routes.
 
 ## Status definitions
 
@@ -29,6 +29,32 @@ is identified separately.
 No authentication, CORS policy, versioned router, project/task/run router, or
 GUI event route exists in `drx/api.py`. Do not bind this app to a LAN or use it
 as a browser-facing service without a security design.
+
+## P2 Tauri desktop IPC commands
+
+These commands are registered in the desktop host's explicit Tauri
+`invoke_handler`. They are callable by the local renderer only; they do not
+create Python Control Plane HTTP routes.
+
+| Command | Status | Contract |
+|---|---|---|
+| `list_projects` | IMPLEMENTED | Read persisted project summaries, availability, Git branch, and change counts. |
+| `choose_project` | IMPLEMENTED | Open the native folder picker, canonicalize and register the selected directory. |
+| `choose_project_parent_and_create` | IMPLEMENTED | Pick a parent directory natively, validate a project name, create and register a child directory. |
+| `reopen_project` | IMPLEMENTED | Revalidate a persisted project directory and update its recent-open time. |
+| `set_project_favorite` | IMPLEMENTED | Persist favorite state for a registered project. |
+| `get_project_ignored_directories` / `set_project_ignored_directories` | IMPLEMENTED | Read/update validated per-user directory-name exclusions; `.git` cannot be removed. |
+| `list_project_directory` | IMPLEMENTED | Root-scoped, ignored-directory-filtered, 500-entry cursor page; symlinks are reported, not followed. |
+| `search_project_files` | IMPLEMENTED | Bounded filename search; no file-content indexing. |
+| `read_project_file` | IMPLEMENTED | Root-scoped UTF-8 text read, 1 MiB limit, SHA-256 version and line-ending/BOM metadata. |
+| `save_project_file` | IMPLEMENTED | Root-scoped save with expected-hash conflict detection and read-back verification. |
+| `create_project_file` / `create_project_directory` | IMPLEMENTED | Create only validated relative paths under a registered root. |
+| `rename_project_path` / `delete_project_path` | IMPLEMENTED | Same-parent rename and non-recursive delete; `.git` and symlinks are protected. |
+| `get_project_git_snapshot` / `get_project_git_diff` | IMPLEMENTED | Read-only Git status and tracked/untracked diff; no stage, commit, push, merge, or pull command. |
+
+Tauri IPC has no general-purpose path, shell, or process command. The project
+service persists its registry and exclusion list under Tauri's user
+application-data directory.
 
 ## Requested GUI capabilities
 
