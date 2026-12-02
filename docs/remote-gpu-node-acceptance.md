@@ -8,10 +8,10 @@ or CUDA settings.
 
 ## Prerequisites and certificate trust
 
-1. Confirm the Windows node is `airplm` / `192.168.2.85`, the Debian node is
+1. Confirm the Windows node is `192.168.2.2`, the Debian node is
    `192.168.2.3`, and both are on the intended private network.
 2. Obtain an organization-approved CA-issued server certificate with
-   `IP:192.168.2.85` in its SAN and server-auth usage. Copy its private key only
+   `IP:192.168.2.2` in its SAN and server-auth usage. Copy its private key only
    to the Windows node. Transfer only the CA certificate/chain to Debian.
 3. If an approved CA is unavailable, stop and request PKI approval. Do not use
    HTTP, `verify=False`, a trust-all context, or an unapproved leaf certificate
@@ -61,7 +61,7 @@ review the parameters, then run in an elevated PowerShell:
 
 ```powershell
 $agentPython = "C:\Users\<agent-user>\AppData\Local\DevRelayX\WindowsGpuNode\.venv\Scripts\python.exe"
-.\scripts\windows_gpu_node\Set-WindowsGpuNodeFirewall.ps1 -PythonExe $agentPython
+.\scripts\windows_gpu_node\Set-WindowsGpuNodeFirewall.ps1 -PythonExe $agentPython -LocalAddress 192.168.2.2
 Get-NetFirewallRule -DisplayName DevRelayX-WindowsGpuNode-HTTPS
 Get-NetFirewallPortFilter -AssociatedNetFirewallRule (Get-NetFirewallRule -DisplayName DevRelayX-WindowsGpuNode-HTTPS)
 Get-NetFirewallAddressFilter -AssociatedNetFirewallRule (Get-NetFirewallRule -DisplayName DevRelayX-WindowsGpuNode-HTTPS)

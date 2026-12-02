@@ -1,10 +1,16 @@
 import difflib
 import json
+import secrets
 import shutil
 import subprocess
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
+from unittest.mock import Mock
+from uuid import uuid4
 
+import httpx
 import pytest
 from sqlalchemy import create_engine, select, text
 from sqlalchemy.exc import IntegrityError
@@ -22,6 +28,10 @@ from drx.models.requirement import RequirementRecord
 from drx.models.run import RunRecord
 from drx.models.task import TaskRecord
 from drx.policy.engine import PolicyEngine
+from drx.runtime.config import RuntimeConfig
+from drx.runtime.factory import RuntimeFactory
+from drx.runtime.scheduler import RuntimeRequirements, RuntimeScheduler
+from drx.runtime.types import GenerationResult, Message, RuntimeMetrics
 from drx.storage.database import create_database
 from drx.workspace.manager import WorkspaceManager
 
@@ -29,19 +39,47 @@ from drx.workspace.manager import WorkspaceManager
 class FixtureRuntime:
     __test__ = False
 
-    def __init__(self, *, available: bool = True) -> None:
+    def __init__(
+        self,
+        *,
+        available: bool = True,
+        node_id: str = "fixture-node",
+        latency_ms: float = 1,
+    ) -> None:
         self.available = available
+        self.node_id = node_id
+        self.latency_ms = latency_ms
         self.closed = False
         self.generate_called = False
 
     def identify(self) -> dict[str, str]:
-        return {"type": "test-runtime", "model": "deterministic-fixture"}
+        return {
+            "type": "test-runtime",
+            "node_id": self.node_id,
+            "endpoint": "http://127.0.0.1:8080",
+            "model": "deterministic-fixture",
+            "mock": True,
+            "backend": "fixture",
+        }
 
     def capabilities(self) -> list[str]:
         return ["text-generation"]
 
     def health_check(self) -> bool:
         return self.available
+
+    def list_models(self) -> list[dict[str, str]]:
+        return [{"id": "deterministic-fixture"}]
+
+    def metrics(self) -> RuntimeMetrics:
+        return RuntimeMetrics(
+            latency_ms=self.latency_ms,
+            model_inventory=("deterministic-fixture",),
+            capabilities=("text-generation",),
+            mock=True,
+            inference_backend="fixture",
+            source="test-fixture",
+        )
 
     def generate(self, prompt: str) -> str:
         self.generate_called = True
@@ -61,6 +99,23 @@ class FixtureRuntime:
 
     def stream(self, prompt: str) -> Iterator[str]:
         yield self.generate(prompt)
+
+    def stream_generate(
+        self, prompt: str, *, timeout_seconds: float | None = None
+    ) -> Iterator[str]:
+        yield from self.stream(prompt)
+
+    def generate_with_tools(
+        self,
+        prompt: str,
+        tools: list[dict[str, Any]] | None = None,
+        *,
+        history: list[Message] | None = None,
+    ) -> GenerationResult:
+        return GenerationResult(content=self.generate(prompt))
+
+    def cancel(self, request_id: str | None = None) -> bool:
+        return False
 
     def estimate_capability(self, task: str) -> dict[str, object]:
         return {"fixture": True, "task_length": len(task)}
@@ -214,15 +269,18 @@ def test_task_to_agent_run_evidence_and_gate(tmp_path: Path, database_session: S
     _make_git_repository(repository)
     _create_task(database_session, repository)
 
+    runtime = FixtureRuntime()
+    scheduler = RuntimeScheduler([runtime])
     agent = LocalCodingAgent(
         agent_id="local-agent-001",
         name="Local Coding Agent",
-        runtime=FixtureRuntime(),
+        runtime=scheduler,
         workspace_manager=WorkspaceManager(
             tmp_path / "workspaces", control_repository=tmp_path / "control"
         ),
         test_config=TestConfig(framework="pytest"),
         policy_engine=_allow_high_risk_actions(),
+        runtime_requirements=RuntimeRequirements(allow_mock=True),
     )
     result = agent.execute(database_session, "calculator-task")
 
@@ -246,6 +304,53 @@ def test_task_to_agent_run_evidence_and_gate(tmp_path: Path, database_session: S
     assert "2 passed" in result.evidence["test_output"]
     assert "+    return left + right" in result.evidence["diff"]
     assert all(gate["status"] == "pass" for gate in result.evidence["gate_results"])
+    assert result.evidence["runtime_metadata"]["mock"] is True
+    assert (
+        result.evidence["runtime_metadata"]["runtime_selection"]["metrics"]["mock"]
+        is True
+    )
+    agent.stop()
+
+
+def test_agent_reselects_runtime_after_explicit_generation_failure(
+    tmp_path: Path,
+    database_session: Session,
+) -> None:
+    repository = tmp_path / "calculator"
+    shutil.copytree(Path(__file__).parents[1] / "fixtures" / "calculator", repository)
+    _make_git_repository(repository)
+    _create_task(database_session, repository)
+    scheduler = RuntimeScheduler(
+        [
+            CrashingFixtureRuntime(node_id="z-failing", latency_ms=1),
+            FixtureRuntime(node_id="a-working", latency_ms=100),
+        ]
+    )
+    agent = LocalCodingAgent(
+        agent_id="local-agent-001",
+        name="Local Coding Agent",
+        runtime=scheduler,
+        workspace_manager=WorkspaceManager(
+            tmp_path / "workspaces", control_repository=tmp_path / "control"
+        ),
+        test_config=TestConfig(framework="pytest"),
+        policy_engine=_allow_high_risk_actions(),
+        runtime_requirements=RuntimeRequirements(allow_mock=True),
+    )
+
+    result = agent.execute(database_session, "calculator-task")
+
+    assert result.gate_decision == "pass"
+    attempts = result.evidence["runtime_metadata"]["runtime_attempts"]
+    assert [attempt["node_id"] for attempt in attempts] == [
+        "z-failing",
+        "a-working",
+    ]
+    assert attempts[0]["status"] == "error"
+    assert attempts[1]["status"] == "completed"
+    assert result.evidence["runtime_metadata"]["node_id"] == "a-working"
+    assert all(gate["status"] == "pass" for gate in result.evidence["gate_results"])
+    agent.stop()
 
     task = database_session.get(TaskRecord, "calculator-task")
     run = database_session.get(RunRecord, result.run_id)
@@ -257,6 +362,155 @@ def test_task_to_agent_run_evidence_and_gate(tmp_path: Path, database_session: S
     assert run.final_commit == result.evidence["final_commit"]
     assert evidence.result == "pass"
     assert agent.collect_evidence(database_session, result) == result.evidence
+
+
+@pytest.mark.parametrize(
+    ("model", "mock", "backend"),
+    [
+        ("mock-only-v1", True, "mock"),
+        ("qwen2.5-coder:3b", False, "ollama"),
+    ],
+)
+def test_remote_runtime_agent_run_preserves_backend_truth_and_all_gates(
+    tmp_path: Path,
+    database_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    model: str,
+    mock: bool,
+    backend: str,
+) -> None:
+    repository = tmp_path / "calculator"
+    fixture_source = Path(__file__).parents[1] / "fixtures" / "calculator"
+    shutil.copytree(fixture_source, repository)
+    _make_git_repository(repository)
+    _create_task(database_session, repository)
+
+    ca_bundle = tmp_path / "test-ca.pem"
+    ca_bundle.write_text("test-only CA placeholder", encoding="utf-8")
+    monkeypatch.setenv("DRX_REMOTE_GPU_TOKEN", secrets.token_urlsafe(32))
+    expected_config = RuntimeConfig(
+        type="remote_gpu",
+        endpoint="https://192.168.2.2:8765",
+        model=model,
+        ca_bundle_file=ca_bundle,
+        token_env_var="DRX_REMOTE_GPU_TOKEN",
+    )
+    request_ids: list[str] = []
+    pending_jobs: dict[str, dict[str, Any]] = {}
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        assert request.url.host == "192.168.2.2"
+        assert request.url.port == 8765
+        if request.url.path == "/api/v1/health":
+            return httpx.Response(
+                200,
+                json={
+                    "status": "ok",
+                    "node_id": "Node-002",
+                    "mock": mock,
+                    "inference_backend": backend,
+                },
+            )
+        if request.method == "POST" and request.url.path == "/api/v1/inference":
+            payload = json.loads(request.content)
+            request_id = payload["request_id"]
+            job_id = str(uuid4())
+            request_ids.append(request_id)
+            pending_jobs[job_id] = {
+                "request_id": request_id,
+                "model": model,
+                "mock": mock,
+                "backend": backend,
+                "response": FixtureRuntime().generate(payload["prompt"]),
+            }
+            return httpx.Response(
+                202,
+                json={
+                    "request_id": request_id,
+                    "job_id": job_id,
+                    "status": "QUEUED",
+                    "model": model,
+                    "response": None,
+                    "usage": None,
+                    "metrics": {"duration_ms": None},
+                    "mock": mock,
+                    "inference_backend": backend,
+                    "error_code": None,
+                },
+            )
+        if request.method == "GET" and request.url.path.startswith("/api/v1/jobs/"):
+            job_id = request.url.path.split("/")[4]
+            job = pending_jobs[job_id]
+            completed_at = datetime.now(UTC).isoformat()
+            payload = {
+                "request_id": job["request_id"],
+                "job_id": job_id,
+                "status": "COMPLETED",
+                "model": job["model"],
+                "response": job["response"],
+                "usage": None,
+                "metrics": {"duration_ms": 1},
+                "mock": job["mock"],
+                "inference_backend": job["backend"],
+                "error_code": None,
+                "started_at": completed_at,
+                "completed_at": completed_at,
+            }
+            body = (
+                "event: token\n"
+                f"data: {json.dumps({'text': job['response']})}\n\n"
+                "event: complete\n"
+                f"data: {json.dumps(payload)}\n\n"
+            )
+            return httpx.Response(
+                200,
+                content=body,
+                headers={"content-type": "text/event-stream"},
+            )
+        raise AssertionError(f"unexpected contract path: {request.method} {request.url.path}")
+
+    real_client = httpx.Client
+
+    def isolated_client(**kwargs: object) -> httpx.Client:
+        assert kwargs["verify"] == str(ca_bundle)
+        assert kwargs["trust_env"] is False
+        return real_client(
+            transport=httpx.MockTransport(respond),
+            timeout=kwargs["timeout"],
+            trust_env=False,
+        )
+
+    monkeypatch.setattr("drx.runtime.remote_gpu.httpx.Client", isolated_client)
+    runtime = RuntimeFactory.create(expected_config, audit_logger=Mock())
+    agent = LocalCodingAgent(
+        agent_id="local-agent-001",
+        name="Local Coding Agent",
+        runtime=runtime,
+        workspace_manager=WorkspaceManager(
+            tmp_path / "workspaces", control_repository=tmp_path / "control"
+        ),
+        test_config=TestConfig(framework="pytest"),
+        policy_engine=_allow_high_risk_actions(),
+    )
+    try:
+        result = agent.execute(database_session, "calculator-task")
+    finally:
+        agent.stop()
+
+    assert result.state is AgentRunState.COMPLETED, result.evidence["failure_reason"]
+    assert result.gate_decision == "pass"
+    assert request_ids
+    metadata = result.evidence["runtime_metadata"]
+    assert metadata["runtime_type"] == "remote_gpu"
+    assert metadata["node_id"] == "Node-002"
+    assert metadata["endpoint"] == "https://192.168.2.2:8765"
+    assert metadata["model"] == model
+    assert metadata["request_id"] == request_ids[0]
+    assert metadata["transport"] == "https"
+    assert metadata["stream"] == "sse"
+    assert metadata["mock"] is mock
+    assert metadata["inference_backend"] == backend
+    assert all(gate["status"] == "pass" for gate in result.evidence["gate_results"])
 
 
 def test_runtime_unavailable_is_persisted_as_blocked(

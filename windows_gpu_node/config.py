@@ -2,6 +2,7 @@ import ipaddress
 import os
 import re
 from pathlib import Path
+from typing import Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -30,8 +31,14 @@ class NodeConfig(BaseModel):
     max_prompt_chars: int = Field(default=32_000, ge=1, le=64_000)
     max_system_prompt_chars: int = Field(default=4_000, ge=0, le=16_000)
     max_job_timeout_seconds: int = Field(default=300, ge=1, le=1800)
+    inference_backend: Literal["mock", "ollama"] = "mock"
     mock_model_id: str = Field(default="mock-only-v1", min_length=1, max_length=128)
     mock_delay_seconds: float = Field(default=0, ge=0, le=30)
+    ollama_model_id: str = Field(
+        default="qwen2.5-coder:3b",
+        min_length=1,
+        max_length=128,
+    )
 
     @field_validator("bind_host")
     @classmethod

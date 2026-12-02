@@ -5,7 +5,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from drx.runtime.config import RuntimeConfig
-from drx.runtime.types import GenerationResult, Message, ToolCall
+from drx.runtime.types import GenerationResult, Message, RuntimeMetrics, ToolCall
 
 
 class LocalHTTPRuntime:
@@ -18,8 +18,19 @@ class LocalHTTPRuntime:
             trust_env=False,
         )
 
-    def identify(self) -> dict[str, str]:
-        return {"type": self.config.type, "model": self.config.model}
+    def identify(self) -> dict[str, Any]:
+        identity = {
+            "type": self.config.type,
+            "model": self.config.model,
+            "endpoint": self.config.endpoint,
+            "mock": None,
+            "backend": "http_compatible",
+            "transport": urlsplit(self.config.endpoint).scheme,
+            "stream": "sse",
+        }
+        if self.config.node_id is not None:
+            identity["node_id"] = self.config.node_id
+        return identity
 
     def capabilities(self) -> list[str]:
         return ["text-generation", "streaming", "function-calling"]
@@ -32,12 +43,22 @@ class LocalHTTPRuntime:
             return False
         return response.status_code < 500
 
+    def list_models(self) -> list[dict[str, Any]]:
+        return [{"id": self.config.model, "source": "configured"}]
+
+    def metrics(self) -> RuntimeMetrics:
+        return RuntimeMetrics(
+            model_inventory=(self.config.model,),
+            capabilities=tuple(self.capabilities()),
+            source="configured-runtime",
+        )
+
     def _request_body(
         self,
         prompt: str,
         *,
         stream: bool = False,
-        tools: list[dict] | None = None,
+        tools: list[dict[str, Any]] | None = None,
         history: list[Message] | None = None,
     ) -> dict[str, Any]:
         messages: list[dict[str, Any]] = []
@@ -86,7 +107,7 @@ class LocalHTTPRuntime:
     def generate_with_tools(
         self,
         prompt: str,
-        tools: list[dict] | None = None,
+        tools: list[dict[str, Any]] | None = None,
         *,
         history: list[Message] | None = None,
     ) -> GenerationResult:
@@ -125,11 +146,21 @@ class LocalHTTPRuntime:
             finish_reason=finish_reason,
         )
 
-    def stream(self, prompt: str) -> Iterator[str]:
+    def stream_generate(
+        self,
+        prompt: str,
+        *,
+        timeout_seconds: float | None = None,
+    ) -> Iterator[str]:
         with self._client.stream(
             "POST",
             self.config.endpoint,
             json=self._request_body(prompt, stream=True),
+            timeout=(
+                timeout_seconds
+                if timeout_seconds is not None
+                else self.config.timeout_seconds
+            ),
         ) as response:
             response.raise_for_status()
             for line in response.iter_lines():
@@ -145,6 +176,12 @@ class LocalHTTPRuntime:
                     raise ValueError("runtime returned an invalid stream chunk") from error
                 if text:
                     yield str(text)
+
+    def stream(self, prompt: str) -> Iterator[str]:
+        return self.stream_generate(prompt)
+
+    def cancel(self, request_id: str | None = None) -> bool:
+        return False
 
     def estimate_capability(self, task: str) -> dict[str, Any]:
         return {

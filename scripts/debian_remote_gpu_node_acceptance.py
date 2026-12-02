@@ -204,7 +204,7 @@ def run_acceptance(
             ),
         }
         results["ollama_port_11434_closed"] = {
-            "passed": _check_ollama_closed("192.168.2.85")
+            "passed": _check_ollama_closed("192.168.2.2")
         }
 
         mock_jobs: list[dict[str, object]] = []

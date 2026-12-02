@@ -1,5 +1,7 @@
 import hashlib
 import json
+from dataclasses import dataclass
+from typing import Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -20,3 +22,29 @@ class InferenceRequest(BaseModel):
         payload = self.model_dump(mode="json", exclude={"request_id"})
         encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
         return hashlib.sha256(encoded).hexdigest()
+
+
+@dataclass(frozen=True, slots=True)
+class InferenceResult:
+    response: str
+    usage: dict[str, int] | None
+    mock: bool
+    inference_backend: str
+
+
+@dataclass(frozen=True, slots=True)
+class InferenceEvent:
+    type: Literal["token", "completed"]
+    delta: str = ""
+    usage: dict[str, int] | None = None
+    mock: bool = False
+    inference_backend: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "type": self.type,
+            "delta": self.delta,
+            "usage": self.usage,
+            "mock": self.mock,
+            "inference_backend": self.inference_backend,
+        }

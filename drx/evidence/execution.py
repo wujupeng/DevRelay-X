@@ -1,5 +1,5 @@
 import re
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from typing import Any
 
@@ -24,6 +24,32 @@ def redact_secrets(value: str) -> str:
     for pattern in _SECRET_PATTERNS:
         redacted = pattern.sub(r"\1[REDACTED]" if pattern.groups else "[REDACTED]", redacted)
     return redacted
+
+
+def redact_metadata(value: Any) -> Any:
+    if isinstance(value, dict):
+        redacted: dict[str, Any] = {}
+        for key, item in value.items():
+            normalized_key = str(key).lower()
+            if normalized_key in {
+                "token_usage",
+                "prompt_tokens",
+                "completion_tokens",
+            }:
+                redacted[str(key)] = redact_metadata(item)
+            elif re.search(
+                r"(?i)(?:^|[_-])(?:authorization|token|password|secret|credential|private[_-]?key)(?:$|[_-])",
+                normalized_key,
+            ):
+                redacted[str(key)] = "[REDACTED]"
+            else:
+                redacted[str(key)] = redact_metadata(item)
+        return redacted
+    if isinstance(value, (list, tuple)):
+        return [redact_metadata(item) for item in value]
+    if isinstance(value, str):
+        return redact_secrets(value)
+    return value
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,6 +81,7 @@ class AgentEvidence:
     gate_results: tuple[dict[str, str], ...] = ()
     state_transitions: tuple[str, ...] = ()
     verification_digest: str = ""
+    runtime_metadata: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
@@ -69,4 +96,5 @@ class AgentEvidence:
         data["test_stderr"] = redact_secrets(self.test_stderr)
         data["test_output"] = redact_secrets(self.test_output)
         data["failure_reason"] = redact_secrets(self.failure_reason)
+        data["runtime_metadata"] = redact_metadata(data["runtime_metadata"])
         return data

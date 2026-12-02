@@ -1,18 +1,19 @@
 import json
+import ssl
 import subprocess
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any, Literal
 
 import typer
 import yaml
 from pydantic import ValidationError
 from sqlalchemy import select
 
-from drx.agent.config import load_config
+from drx import __version__
+from drx.agent.config import AppConfig, load_config
 from drx.agent.local import LocalCodingAgent
-from drx.policy.engine import PolicyEngine
 from drx.deployment.readiness import ModelMemoryProfile, create_readiness_report
 from drx.hardware import discover_node_hardware
 from drx.models.agent import AgentRecord
@@ -23,13 +24,17 @@ from drx.models.project import ProjectRecord
 from drx.models.requirement import RequirementRecord
 from drx.models.run import RunRecord
 from drx.models.task import TaskRecord
-from drx.runtime.http import LocalHTTPRuntime
+from drx.policy.engine import PolicyEngine
+from drx.runtime.config import RuntimeConfig, resolve_runtime_node_id
+from drx.runtime.interface import ModelRuntime
+from drx.runtime.scheduler import RuntimeRequirements
 from drx.storage.database import SessionLocal, create_database
 from drx.workspace.manager import WorkspaceManager
 
 app = typer.Typer(help="DevRelay-X command line")
 node_app = typer.Typer(help="Local node discovery and health")
 runtime_app = typer.Typer(help="Configured model runtimes")
+config_app = typer.Typer(help="Configuration validation")
 agent_app = typer.Typer(help="Local coding agents")
 task_app = typer.Typer(help="Task management")
 run_app = typer.Typer(help="AgentRun inspection")
@@ -37,6 +42,7 @@ gate_app = typer.Typer(help="Gate decisions")
 
 app.add_typer(node_app, name="node")
 app.add_typer(runtime_app, name="runtime")
+app.add_typer(config_app, name="config")
 app.add_typer(agent_app, name="agent")
 app.add_typer(task_app, name="task")
 app.add_typer(run_app, name="run")
@@ -44,9 +50,89 @@ app.add_typer(gate_app, name="gate")
 
 
 @app.command()
-def init() -> None:
-    """Initialize the local SQLite database."""
+def init(
+    runtime_type: Annotated[
+        Literal["http_compatible", "local_gpu", "remote_gpu"],
+        typer.Option("--runtime-type"),
+    ] = "http_compatible",
+    config_path: Annotated[Path, typer.Option("--config")] = Path(".drx/config.yaml"),
+) -> None:
+    """Initialize the local database and a configuration template if absent."""
     create_database()
+    if not config_path.exists():
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+        if runtime_type == "remote_gpu":
+            template = {
+                "agent": {"id": "local-agent-001", "name": "Local Coding Agent"},
+                "runtime": {
+                    "type": "remote_gpu",
+                    "endpoint": "https://192.168.2.2:8765",
+                    "model": "qwen2.5-coder:3b",
+                    "timeout_seconds": 120,
+                    "max_tokens": 4096,
+                    "temperature": 0.1,
+                    "ca_bundle_file": "~/.devrelay-x/trusted-ca.pem",
+                    "token_env_var": "DRX_REMOTE_GPU_TOKEN",
+                    "expected_node_id": "Node-002",
+                    "fallback_on_remote_failure": "fail",
+                },
+                "workspace": {
+                    "root": "~/.devrelay-x/workspaces",
+                    "allow_control_repository": False,
+                },
+                "test": {"framework": "auto", "timeout_seconds": 600},
+                "security": {
+                    "allow_local_commit": True,
+                    "allow_remote_push": False,
+                },
+            }
+        elif runtime_type == "local_gpu":
+            template = {
+                "agent": {"id": "local-agent-001", "name": "Local Coding Agent"},
+                "runtime": {
+                    "type": "local_gpu",
+                    "node_id": "local-gpu",
+                    "endpoint": "http://127.0.0.1:11434",
+                    "model": "qwen2.5-coder:3b",
+                    "timeout_seconds": 120,
+                    "max_tokens": 4096,
+                    "temperature": 0.1,
+                },
+                "workspace": {
+                    "root": "~/.devrelay-x/workspaces",
+                    "allow_control_repository": False,
+                },
+                "test": {"framework": "auto", "timeout_seconds": 600},
+                "security": {
+                    "allow_local_commit": True,
+                    "allow_remote_push": False,
+                },
+            }
+        else:
+            template = {
+                "agent": {"id": "local-agent-001", "name": "Local Coding Agent"},
+                "runtime": {
+                    "type": "http_compatible",
+                    "endpoint": "http://127.0.0.1:8080/v1/chat/completions",
+                    "model": "SET_YOUR_LOCAL_MODEL_ID",
+                    "timeout_seconds": 120,
+                    "max_tokens": 4096,
+                    "temperature": 0.1,
+                },
+                "workspace": {
+                    "root": "~/.devrelay-x/workspaces",
+                    "allow_control_repository": False,
+                },
+                "test": {"framework": "auto", "timeout_seconds": 600},
+                "security": {
+                    "allow_local_commit": True,
+                    "allow_remote_push": False,
+                },
+            }
+        config_path.write_text(
+            yaml.safe_dump(template, sort_keys=False),
+            encoding="utf-8",
+        )
     typer.echo("Initialized DevRelay-X at .drx/devrelay.sqlite")
 
 
@@ -55,7 +141,7 @@ def status() -> None:
     """Show the current local control-plane status."""
     database = Path(".drx/devrelay.sqlite")
     state = "initialized" if database.exists() else "not initialized"
-    typer.echo(f"DevRelay-X v0.1: {state}")
+    typer.echo(f"DevRelay-X v{__version__}: {state}")
 
 
 @node_app.command("list")
@@ -172,29 +258,205 @@ def node_readiness(
 def runtime_list(
     config_path: Annotated[Path, typer.Option("--config")] = Path(".drx/config.yaml"),
 ) -> None:
-    """Show the configured runtime identity."""
+    """Show configured runtime, node, endpoint, model, and transport metadata."""
     config = load_config(config_path)
-    runtime = LocalHTTPRuntime(config.runtime)
+    runtimes = _create_configured_runtimes(config)
     try:
-        typer.echo(json.dumps(runtime.identify(), indent=2))
+        identities = [_runtime_info(runtime) for runtime in runtimes]
     finally:
-        runtime.shutdown()
+        for runtime in runtimes:
+            runtime.shutdown()
+    typer.echo(json.dumps(identities[0] if len(identities) == 1 else identities, indent=2))
 
 
 @runtime_app.command("health")
 def runtime_health(
     config_path: Annotated[Path, typer.Option("--config")] = Path(".drx/config.yaml"),
 ) -> None:
-    """Check the configured local runtime."""
+    """Check the configured runtime and its remote node health."""
     config = load_config(config_path)
-    runtime = LocalHTTPRuntime(config.runtime)
+    runtimes = _create_configured_runtimes(config)
     try:
-        available = runtime.health_check()
+        statuses = []
+        for runtime in runtimes:
+            available = runtime.health_check()
+            identity = (
+                _runtime_info(runtime)
+                if available
+                else _safe_runtime_fields(runtime.identify())
+            )
+            statuses.append(
+                {
+                    **identity,
+                    "status": "available" if available else "unavailable",
+                }
+            )
+    finally:
+        for runtime in runtimes:
+            runtime.shutdown()
+    typer.echo(json.dumps(statuses[0] if len(statuses) == 1 else statuses, indent=2))
+    if not any(item["status"] == "available" for item in statuses):
+        raise typer.Exit(code=1)
+
+
+@runtime_app.command("models")
+def runtime_models(
+    config_path: Annotated[Path, typer.Option("--config")] = Path(".drx/config.yaml"),
+) -> None:
+    """List models reported by the configured runtime."""
+    config = load_config(config_path)
+    runtimes = _create_configured_runtimes(config)
+    try:
+        results = [
+            {**_runtime_info(runtime), "models": runtime.list_models()}
+            for runtime in runtimes
+        ]
+    finally:
+        for runtime in runtimes:
+            runtime.shutdown()
+    typer.echo(json.dumps(results[0] if len(results) == 1 else results, indent=2))
+
+
+@runtime_app.command("metrics")
+def runtime_metrics(
+    config_path: Annotated[Path, typer.Option("--config")] = Path(".drx/config.yaml"),
+) -> None:
+    """Report observed runtime, model, and GPU resource metrics."""
+    config = load_config(config_path)
+    runtimes = _create_configured_runtimes(config)
+    try:
+        results = [
+            {
+                **_safe_runtime_fields(runtime.identify()),
+                "metrics": runtime.metrics().to_dict(),
+            }
+            for runtime in runtimes
+        ]
+    finally:
+        for runtime in runtimes:
+            runtime.shutdown()
+    typer.echo(json.dumps(results[0] if len(results) == 1 else results, indent=2))
+
+
+@runtime_app.command("test")
+def runtime_test(
+    config_path: Annotated[Path, typer.Option("--config")] = Path(".drx/config.yaml"),
+) -> None:
+    """Run a bounded synthetic generation and report safe execution metadata."""
+    config = load_config(config_path)
+    runtime = _create_runtime(config.runtime)
+    try:
+        runtime.generate("Reply with the single word OK.")
+        metadata = getattr(runtime, "last_execution_metadata", None)
+        if not isinstance(metadata, dict):
+            metadata = {
+                "runtime_type": config.runtime.type,
+                "model": config.runtime.model,
+                "endpoint": config.runtime.endpoint,
+                "transport": "https" if config.runtime.type == "remote_gpu" else "http",
+                "stream": "sse",
+                "mock": None,
+                "completion_status": "completed",
+            }
+        typer.echo(
+            json.dumps(
+                {**_runtime_info(runtime), **_safe_runtime_fields(metadata)},
+                indent=2,
+            )
+        )
     finally:
         runtime.shutdown()
-    typer.echo("runtime available" if available else "runtime unavailable")
-    if not available:
-        raise typer.Exit(code=1)
+
+
+@config_app.command("validate")
+def config_validate(
+    config_path: Annotated[Path, typer.Option("--config")] = Path(".drx/config.yaml"),
+) -> None:
+    """Validate application and remote TLS configuration without connecting."""
+    try:
+        config = load_config(config_path)
+        runtime = config.runtime
+        configured_runtimes = [runtime, *config.runtime_nodes]
+        for configured_runtime in configured_runtimes:
+            if configured_runtime.type == "remote_gpu":
+                if configured_runtime.ca_bundle_file is None:
+                    raise ValueError("remote_gpu requires a trusted CA bundle")
+                ssl.create_default_context(
+                    cafile=str(configured_runtime.ca_bundle_file)
+                )
+        output = {
+            "valid": True,
+            "runtime": runtime.type,
+            "endpoint": runtime.endpoint,
+            "model": runtime.model,
+            "tls": "verified" if runtime.type == "remote_gpu" else "not_applicable",
+            "runtime_nodes": [
+                {
+                    "type": node.type,
+                    "node_id": resolve_runtime_node_id(node),
+                    "endpoint": node.endpoint,
+                    "model": node.model,
+                    "tls": "verified" if node.type == "remote_gpu" else "not_applicable",
+                }
+                for node in config.runtime_nodes
+            ],
+        }
+        if runtime.type == "remote_gpu":
+            output["token_env_var"] = runtime.token_env_var
+    except (OSError, ValueError, ValidationError, yaml.YAMLError) as error:
+        raise typer.BadParameter("configuration or trusted TLS CA is invalid") from error
+    typer.echo(json.dumps(output, indent=2))
+
+
+def _create_runtime(runtime_config: RuntimeConfig) -> ModelRuntime:
+    from drx.runtime.factory import RuntimeFactory
+
+    create_database()
+    return RuntimeFactory.create(runtime_config)
+
+
+def _create_configured_runtimes(config: AppConfig) -> list[ModelRuntime]:
+    from drx.runtime.factory import RuntimeFactory
+
+    create_database()
+    runtimes = [_create_runtime(config.runtime)]
+    try:
+        for runtime_config in config.runtime_nodes:
+            runtimes.append(RuntimeFactory.create(runtime_config))
+    except (OSError, RuntimeError, ValueError):
+        for runtime in runtimes:
+            runtime.shutdown()
+        raise
+    return runtimes
+
+
+def _runtime_info(runtime: ModelRuntime) -> dict[str, Any]:
+    identity = runtime.identify()
+    details = getattr(runtime, "get_runtime_details", None)
+    if callable(details):
+        identity.update(details())
+    return _safe_runtime_fields(identity)
+
+
+def _safe_runtime_fields(payload: dict[str, Any]) -> dict[str, Any]:
+    allowed = {
+        "type",
+        "runtime_type",
+        "node_id",
+        "endpoint",
+        "model",
+        "mock",
+        "backend",
+        "transport",
+        "stream",
+        "request_id",
+        "completion_status",
+        "error_classification",
+        "token_usage",
+        "started_at",
+        "ended_at",
+    }
+    return {key: value for key, value in payload.items() if key in allowed}
 
 
 @agent_app.command("list")
@@ -216,38 +478,76 @@ def agent_run(
     max_iterations: Annotated[int | None, typer.Option("--max-iterations")] = None,
     tools: Annotated[str | None, typer.Option("--tools")] = None,
     memory: Annotated[str | None, typer.Option("--memory")] = None,
+    model: Annotated[str | None, typer.Option("--model")] = None,
+    require_gpu: Annotated[bool, typer.Option("--require-gpu")] = False,
+    min_vram_gib: Annotated[float, typer.Option("--min-vram-gib", min=0)] = 0,
+    context_tokens: Annotated[int, typer.Option("--context-tokens", min=0)] = 0,
+    max_latency_ms: Annotated[
+        float | None, typer.Option("--max-latency-ms", min=0)
+    ] = None,
+    runtime_priority: Annotated[
+        int, typer.Option("--runtime-priority", min=-10, max=10)
+    ] = 0,
 ) -> None:
     """Execute a task in an isolated local workspace."""
     create_database()
     config = load_config(config_path)
     if runtime_mode is not None:
-        config = config.model_copy(update={"runtime": config.runtime.model_copy(update={"mode": runtime_mode})})
+        config = config.model_copy(
+            update={"runtime": config.runtime.model_copy(update={"mode": runtime_mode})}
+        )
     if max_iterations is not None:
-        config = config.model_copy(update={"iteration": config.iteration.model_copy(update={"max_iterations": max_iterations, "enabled": True})})
+        config = config.model_copy(
+            update={
+                "iteration": config.iteration.model_copy(
+                    update={"max_iterations": max_iterations, "enabled": True}
+                )
+            }
+        )
     if tools is not None:
-        config = config.model_copy(update={"tools": config.tools.model_copy(update={"enabled": tools == "enabled"})})
+        config = config.model_copy(
+            update={"tools": config.tools.model_copy(update={"enabled": tools == "enabled"})}
+        )
     if memory is not None:
-        config = config.model_copy(update={"memory": config.memory.model_copy(update={"enabled": memory == "enabled"})})
+        config = config.model_copy(
+            update={
+                "memory": config.memory.model_copy(
+                    update={"enabled": memory == "enabled"}
+                )
+            }
+        )
     control_root = _control_repository_root()
     from drx.runtime.factory import RuntimeFactory
     remote_config = None
     if remote_config_path is not None:
         from drx.runtime.remote_gpu import load_remote_gpu_config
         remote_config = load_remote_gpu_config(remote_config_path)
-    runtime = RuntimeFactory.create(config.runtime, remote_config=remote_config)
+    scheduler = RuntimeFactory.create_scheduler(
+        [config.runtime, *config.runtime_nodes],
+        remote_config=remote_config,
+    )
     agent = LocalCodingAgent(
         agent_id=config.agent.id,
         name=config.agent.name,
-        runtime=runtime,
+        runtime=scheduler,
         workspace_manager=WorkspaceManager(
             config.workspace.root,
             control_repository=control_root,
             allow_control_repository=config.workspace.allow_control_repository,
         ),
         allow_local_commit=config.security.allow_local_commit,
+        iteration_config=config.iteration,
         test_config=config.test,
         policy_engine=PolicyEngine(
             allowed_actions=PolicyEngine.REGISTERED_ACTIONS
+        ),
+        runtime_requirements=RuntimeRequirements(
+            model=model,
+            min_vram_bytes=int(min_vram_gib * 1024**3),
+            context_tokens=context_tokens,
+            max_latency_ms=max_latency_ms,
+            requires_gpu=require_gpu,
+            priority=runtime_priority,
         ),
     )
     try:

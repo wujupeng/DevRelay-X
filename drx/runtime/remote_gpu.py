@@ -1,7 +1,11 @@
 import ipaddress
+import json
+import math
 import os
 import re
 import time
+from collections.abc import Iterator
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -10,6 +14,13 @@ from uuid import UUID, uuid4
 import httpx
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from drx.runtime.types import (
+    GenerationResult,
+    GpuDeviceMetrics,
+    Message,
+    RuntimeMetrics,
+)
 
 
 class RemoteGpuNodeConfig(BaseModel):
@@ -26,6 +37,8 @@ class RemoteGpuNodeConfig(BaseModel):
     pool_timeout_seconds: float = Field(default=5, gt=0, le=60)
     poll_interval_seconds: float = Field(default=0.25, gt=0, le=10)
     job_timeout_seconds: int = Field(default=300, ge=1, le=1800)
+    max_tokens: int = Field(default=4096, gt=0, le=8192)
+    temperature: float = Field(default=0.1, ge=0, le=2)
 
     @field_validator("endpoint")
     @classmethod
@@ -98,6 +111,7 @@ class RemoteGpuConnectionError(RemoteGpuNodeError):
 class RemoteGpuHttpError(RemoteGpuNodeError):
     def __init__(self, status_code: int, endpoint: str) -> None:
         self.status_code = status_code
+        self.endpoint = endpoint
         super().__init__(f"Remote GPU node returned HTTP {status_code} for {endpoint}")
 
 
@@ -136,6 +150,60 @@ class RemoteGpuRuntimeAdapter:
             timeout=timeout,
             trust_env=False,
         )
+        self._active_request_id: str | None = None
+        self._active_job_id: str | None = None
+        self._last_execution_metadata: dict[str, Any] = {
+            "runtime_type": "remote_gpu",
+            "node_id": config.expected_node_id,
+            "endpoint": config.endpoint,
+            "model": config.model_id,
+            "transport": "https",
+            "stream": "sse",
+            "mock": None,
+            "inference_backend": None,
+            "request_id": None,
+            "job_id": None,
+            "completion_status": "not_started",
+            "error_classification": None,
+            "token_usage": None,
+        }
+
+    @property
+    def last_execution_metadata(self) -> dict[str, Any]:
+        return dict(self._last_execution_metadata)
+
+    def identify(self) -> dict[str, Any]:
+        return {
+            "type": "remote_gpu",
+            "model": self.config.model_id,
+            "endpoint": self.config.endpoint,
+            "node_id": self.config.expected_node_id,
+            "mock": None,
+            "backend": None,
+            "transport": "https",
+            "stream": "sse",
+        }
+
+    def get_runtime_details(self) -> dict[str, Any]:
+        health = self.connect()
+        capabilities = self.get_capabilities()
+        mock = capabilities.get("mock")
+        if not isinstance(mock, bool):
+            mock = self._configured_model_mock(self.list_models())
+        return {
+            "node_id": health["node_id"],
+            "mock": mock,
+            "backend": capabilities.get("inference_backend"),
+            "transport": "https",
+            "stream": "sse",
+        }
+
+    def capabilities(self) -> list[str]:
+        payload = self.get_capabilities()
+        features = payload.get("capabilities")
+        if isinstance(features, list) and all(isinstance(item, str) for item in features):
+            return features
+        return ["text-generation", "streaming"]
 
     def _request(
         self,
@@ -196,12 +264,210 @@ class RemoteGpuRuntimeAdapter:
     def get_metrics(self) -> dict[str, Any]:
         return self._request("GET", "/api/v1/metrics")
 
+    def _configured_model_mock(self, models: list[dict[str, Any]]) -> bool | None:
+        for model in models:
+            model_id = _string_or_none(model.get("id", model.get("name")))
+            if model_id == self.config.model_id:
+                mock = model.get("mock")
+                return mock if isinstance(mock, bool) else None
+        return None
+
+    def metrics(self) -> RuntimeMetrics:
+        started = time.perf_counter()
+        payload = self.get_metrics()
+        capabilities = self.get_capabilities()
+        models = self.list_models()
+        mock = capabilities.get("mock")
+        if not isinstance(mock, bool):
+            mock = self._configured_model_mock(models)
+        hardware = payload.get("hardware")
+        nvidia = (
+            hardware.get("nvidia", hardware.get("gpu"))
+            if isinstance(hardware, dict)
+            else None
+        )
+        raw_devices = (
+            nvidia.get("devices") if isinstance(nvidia, dict) else None
+        )
+        devices: list[GpuDeviceMetrics] = []
+        if isinstance(raw_devices, list):
+            for item in raw_devices:
+                if not isinstance(item, dict):
+                    continue
+                devices.append(
+                    GpuDeviceMetrics(
+                        vendor="NVIDIA",
+                        model=_string_or_none(item.get("name")),
+                        total_vram_bytes=_bytes_from_metric(
+                            item, "memory_total_mib", "memory_bytes"
+                        ),
+                        available_vram_bytes=_bytes_from_metric(
+                            item, "memory_free_mib", "memory_free_bytes"
+                        ),
+                        utilization_percent=_float_or_none(
+                            item.get("utilization_percent")
+                        ),
+                    )
+                )
+        active_requests = _int_or_none(
+            payload.get("active_jobs", payload.get("active_requests"))
+        )
+        concurrency_limit = _int_or_none(
+            capabilities.get("max_concurrent_jobs")
+        )
+        feature_list = capabilities.get("capabilities")
+        context_error = _string_or_none(
+            capabilities.get("context_probe_error")
+        )
+        return RuntimeMetrics(
+            latency_ms=(time.perf_counter() - started) * 1000,
+            gpu_devices=tuple(devices),
+            model_inventory=tuple(
+                model_name
+                for model in models
+                if (
+                    model_name := _string_or_none(
+                        model.get("id", model.get("name"))
+                    )
+                )
+            ),
+            concurrency_limit=concurrency_limit,
+            active_requests=active_requests,
+            capabilities=(
+                tuple(item for item in feature_list if isinstance(item, str))
+                if isinstance(feature_list, list)
+                else ()
+            ),
+            mock=mock if isinstance(mock, bool) else None,
+            inference_backend=_string_or_none(
+                capabilities.get("inference_backend")
+            ),
+            max_context_tokens=_int_or_none(
+                capabilities.get("max_context_tokens")
+            ),
+            context_error_classification=context_error,
+            source="remote-node-api",
+        )
+
     def list_models(self) -> list[dict[str, Any]]:
         payload = self._request("GET", "/api/v1/models")
         models = payload.get("models")
         if not isinstance(models, list) or not all(isinstance(item, dict) for item in models):
             raise RemoteGpuNodeError("Remote GPU node returned an invalid model list")
         return models
+
+    def estimate_capability(self, task: str) -> dict[str, Any]:
+        return {
+            "model": self.config.model_id,
+            "estimated_input_characters": len(task),
+            "requires_model_judgement": True,
+        }
+
+    @staticmethod
+    def _sse_event(event: str | None, data_lines: list[str]) -> tuple[str, dict[str, Any]]:
+        if event is None or not data_lines:
+            raise RemoteGpuNodeError("Remote GPU stream contained a malformed event")
+        try:
+            payload = json.loads("\n".join(data_lines))
+        except json.JSONDecodeError as error:
+            raise RemoteGpuNodeError("Remote GPU stream contained malformed JSON") from error
+        if not isinstance(payload, dict):
+            raise RemoteGpuNodeError("Remote GPU stream event must contain an object")
+        return event, payload
+
+    @classmethod
+    def _iter_sse_events(cls, lines: Iterator[str]) -> Iterator[tuple[str, dict[str, Any]]]:
+        event_name: str | None = None
+        data_lines: list[str] = []
+        for line in lines:
+            if not line:
+                if event_name is not None or data_lines:
+                    yield cls._sse_event(event_name, data_lines)
+                event_name = None
+                data_lines = []
+            elif line.startswith(":"):
+                continue
+            elif line.startswith("event:"):
+                event_name = line[6:].strip()
+            elif line.startswith("data:"):
+                data_lines.append(line[5:].lstrip())
+        if event_name is not None or data_lines:
+            yield cls._sse_event(event_name, data_lines)
+
+    def _validate_job_payload(
+        self,
+        payload: dict[str, Any],
+        request_id: str,
+        *,
+        expected_job_id: str | None = None,
+    ) -> str:
+        if payload.get("request_id") != request_id:
+            raise RemoteGpuNodeError("Remote GPU job request identity did not match")
+        if payload.get("model") != self.config.model_id:
+            raise RemoteGpuNodeError("Remote GPU job model did not match configuration")
+        job_id = payload.get("job_id")
+        if not isinstance(job_id, str):
+            raise RemoteGpuNodeError("Remote node did not return a valid job ID")
+        try:
+            normalized_job_id = str(UUID(job_id))
+        except ValueError as error:
+            raise RemoteGpuNodeError("Remote node returned an invalid job ID") from error
+        if expected_job_id is not None and normalized_job_id != expected_job_id:
+            raise RemoteGpuNodeError("Remote GPU job identity did not match")
+        status = payload.get("status")
+        if not isinstance(status, str) or status not in {
+            "QUEUED",
+            "RUNNING",
+            "COMPLETED",
+            "FAILED",
+            "CANCELLED",
+            "TIMEOUT",
+        }:
+            raise RemoteGpuNodeError("Remote GPU node returned an unknown job state")
+        if not isinstance(payload.get("mock"), bool):
+            raise RemoteGpuNodeError("Remote GPU job mock status was invalid")
+        if not isinstance(payload.get("inference_backend"), str):
+            raise RemoteGpuNodeError("Remote GPU job backend was invalid")
+        return normalized_job_id
+
+    def _submit_inference(
+        self,
+        prompt: str,
+        *,
+        request_id: str,
+        timeout_seconds: int,
+        max_tokens: int,
+        temperature: float,
+    ) -> tuple[dict[str, Any], str]:
+        payload = self._request(
+            "POST",
+            "/api/v1/inference",
+            json={
+                "request_id": request_id,
+                "model": self.config.model_id,
+                "prompt": prompt,
+                "max_tokens": max_tokens,
+                "temperature": temperature,
+                "timeout_seconds": timeout_seconds,
+            },
+        )
+        return payload, self._validate_job_payload(payload, request_id)
+
+    def cancel(self, request_id: str | None = None) -> bool:
+        target = request_id or self._active_request_id
+        if target is None or target != self._active_request_id:
+            return False
+        job_id = self._active_job_id
+        if job_id is None:
+            return False
+        payload = self.cancel_job(job_id)
+        return payload.get("cancelled") is True or payload.get("status") in {
+            "CANCELLED",
+            "CANCEL_REQUESTED",
+        }
+
+    def cancel_job(self, job_id: str) -> dict[str, Any]:
+        return self._request("POST", f"/api/v1/jobs/{UUID(job_id)}/cancel")
 
     def submit(
         self,
@@ -217,31 +483,17 @@ class RemoteGpuRuntimeAdapter:
         )
         if not 1 <= bounded_timeout <= self.config.job_timeout_seconds:
             raise ValueError("inference timeout must be within the configured job timeout")
-        payload = self._request(
-            "POST",
-            "/api/v1/inference",
-            json={
-                "request_id": str(request_id or uuid4()),
-                "model": self.config.model_id,
-                "prompt": prompt,
-                "max_tokens": 64,
-                "temperature": 0.2,
-                "timeout_seconds": bounded_timeout,
-            },
+        payload, job_id = self._submit_inference(
+            prompt,
+            request_id=str(request_id or uuid4()),
+            timeout_seconds=bounded_timeout,
+            max_tokens=64,
+            temperature=0.2,
         )
-        job_id = payload.get("job_id")
-        if not isinstance(job_id, str):
-            raise RemoteGpuNodeError("Remote node did not return a valid job ID")
-        try:
-            return str(UUID(job_id))
-        except ValueError as error:
-            raise RemoteGpuNodeError("Remote node returned an invalid job ID") from error
+        return job_id
 
     def get_job(self, job_id: str) -> dict[str, Any]:
         return self._request("GET", f"/api/v1/jobs/{UUID(job_id)}")
-
-    def cancel(self, job_id: str) -> dict[str, Any]:
-        return self._request("POST", f"/api/v1/jobs/{UUID(job_id)}/cancel")
 
     def wait_for_job(
         self,
@@ -259,7 +511,7 @@ class RemoteGpuRuntimeAdapter:
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                self.cancel(job_id)
+                self.cancel_job(job_id)
                 raise RemoteGpuInferenceTimeout(
                     "Remote inference exceeded its caller deadline; cancellation was requested"
                 )
@@ -271,7 +523,7 @@ class RemoteGpuRuntimeAdapter:
                 )
             except RemoteGpuConnectionError as error:
                 if isinstance(error.__cause__, httpx.ReadTimeout) and time.monotonic() >= deadline:
-                    self.cancel(job_id)
+                    self.cancel_job(job_id)
                     raise RemoteGpuInferenceTimeout(
                         "Remote inference exceeded its caller deadline; cancellation was requested"
                     ) from error
@@ -293,27 +545,328 @@ class RemoteGpuRuntimeAdapter:
                 raise RemoteGpuNodeError("Remote GPU node returned an unknown job state")
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                self.cancel(job_id)
+                self.cancel_job(job_id)
                 raise RemoteGpuInferenceTimeout(
                     "Remote inference exceeded its caller deadline; cancellation was requested"
                 )
             time.sleep(min(self.config.poll_interval_seconds, remaining))
 
-    def generate(self, prompt: str, *, timeout_seconds: int | None = None) -> str:
+    def _stream_generate(
+        self,
+        prompt: str,
+        *,
+        timeout_seconds: float | None,
+    ) -> Iterator[str]:
+        request_id = str(uuid4())
+        started_at = datetime.now(UTC).isoformat()
         request_timeout = (
             timeout_seconds
             if timeout_seconds is not None
             else self.config.job_timeout_seconds
         )
-        job_id = self.submit(prompt, timeout_seconds=request_timeout)
+        if request_timeout <= 0 or request_timeout > self.config.job_timeout_seconds:
+            raise ValueError("inference timeout must be within the configured job timeout")
+        deadline = time.monotonic() + request_timeout
+        self._active_request_id = request_id
+        self._active_job_id = None
+        self._last_execution_metadata = {
+            "runtime_type": "remote_gpu",
+            "node_id": self.config.expected_node_id,
+            "endpoint": self.config.endpoint,
+            "model": self.config.model_id,
+            "request_id": request_id,
+            "job_id": None,
+            "transport": "https",
+            "stream": "sse",
+            "mock": None,
+            "inference_backend": None,
+            "started_at": started_at,
+            "ended_at": None,
+            "completion_status": "running",
+            "error_classification": None,
+            "token_usage": None,
+        }
+        job_id: str | None = None
+        terminal_event = False
+        completed = False
+        response_chunks: list[str] = []
         try:
-            result = self.wait_for_job(job_id, timeout_seconds=request_timeout + 5)
-        except RemoteGpuInferenceTimeout:
+            job, job_id = self._submit_inference(
+                prompt,
+                request_id=request_id,
+                timeout_seconds=math.ceil(request_timeout),
+                max_tokens=self.config.max_tokens,
+                temperature=self.config.temperature,
+            )
+            self._active_job_id = job_id
+            self._last_execution_metadata.update(
+                {
+                    "job_id": job_id,
+                    "mock": job["mock"],
+                    "inference_backend": job["inference_backend"],
+                }
+            )
+            timeout = httpx.Timeout(
+                connect=self.config.connect_timeout_seconds,
+                read=request_timeout,
+                write=self.config.write_timeout_seconds,
+                pool=self.config.pool_timeout_seconds,
+            )
+            with self._client.stream(
+                "GET",
+                f"{self.config.endpoint}/api/v1/jobs/{job_id}/stream",
+                headers={
+                    "Authorization": f"Bearer {self._token}",
+                    "Accept": "text/event-stream",
+                },
+                timeout=timeout,
+            ) as response:
+                if not response.is_success:
+                    raise RemoteGpuHttpError(
+                        response.status_code,
+                        f"/api/v1/jobs/{job_id}/stream",
+                    )
+                if "text/event-stream" not in response.headers.get("content-type", ""):
+                    raise RemoteGpuNodeError(
+                        "Remote GPU stream did not use text/event-stream"
+                    )
+                for event_name, payload in self._iter_sse_events(response.iter_lines()):
+                    if time.monotonic() >= deadline:
+                        raise RemoteGpuInferenceTimeout("Remote GPU inference timed out")
+                    if event_name == "token":
+                        text = payload.get("text")
+                        if not isinstance(text, str):
+                            raise RemoteGpuNodeError("Remote GPU token event was invalid")
+                        if text:
+                            response_chunks.append(text)
+                            yield text
+                    elif event_name == "complete":
+                        terminal_event = True
+                        self._validate_job_payload(
+                            payload,
+                            request_id,
+                            expected_job_id=job_id,
+                        )
+                        if (
+                            payload["mock"] != self._last_execution_metadata["mock"]
+                            or payload["inference_backend"]
+                            != self._last_execution_metadata["inference_backend"]
+                        ):
+                            raise RemoteGpuNodeError(
+                                "Remote GPU completion metadata did not match submission"
+                            )
+                        status = payload["status"]
+                        if status != "COMPLETED":
+                            error_code = payload.get("error_code")
+                            classification = (
+                                error_code
+                                if isinstance(error_code, str)
+                                and re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", error_code)
+                                else status.lower()
+                            )
+                            ended_at = payload.get("completed_at")
+                            self._last_execution_metadata.update(
+                                {
+                                    "ended_at": (
+                                        ended_at
+                                        if isinstance(ended_at, str)
+                                        else datetime.now(UTC).isoformat()
+                                    ),
+                                    "completion_status": (
+                                        "cancelled" if status == "CANCELLED" else "error"
+                                    ),
+                                    "error_classification": classification,
+                                }
+                            )
+                            if status == "TIMEOUT":
+                                raise RemoteGpuInferenceTimeout(
+                                    "Remote GPU job exceeded its configured timeout"
+                                )
+                            raise RemoteGpuJobError(
+                                f"Remote inference ended with status {status} "
+                                f"(error_code={classification})"
+                            )
+                        result = payload.get("response")
+                        if not isinstance(result, str):
+                            raise RemoteGpuNodeError(
+                                "Completed job did not contain a valid response"
+                            )
+                        if result != "".join(response_chunks):
+                            raise RemoteGpuNodeError(
+                                "Remote GPU stream did not match the completed job result"
+                            )
+                        usage = payload.get("usage")
+                        if (
+                            self._last_execution_metadata["mock"] is False
+                            and self._last_execution_metadata["inference_backend"] == "ollama"
+                            and isinstance(usage, dict)
+                            and set(usage) == {"prompt_tokens", "completion_tokens"}
+                            and all(
+                                isinstance(value, int)
+                                and not isinstance(value, bool)
+                                and value >= 0
+                                for value in usage.values()
+                            )
+                        ):
+                            self._last_execution_metadata["token_usage"] = usage
+                        metrics = payload.get("metrics")
+                        duration_ms = (
+                            _int_or_none(metrics.get("duration_ms"))
+                            if isinstance(metrics, dict)
+                            else None
+                        )
+                        started_at_remote = payload.get("started_at")
+                        ended_at_remote = payload.get("completed_at")
+                        self._last_execution_metadata.update(
+                            {
+                                "started_at": (
+                                    started_at_remote
+                                    if isinstance(started_at_remote, str)
+                                    else started_at
+                                ),
+                                "ended_at": (
+                                    ended_at_remote
+                                    if isinstance(ended_at_remote, str)
+                                    else datetime.now(UTC).isoformat()
+                                ),
+                                "duration_ms": duration_ms,
+                                "completion_status": "completed",
+                            }
+                        )
+                        completed = True
+                        break
+                    elif event_name == "error":
+                        if payload.get("request_id") != request_id:
+                            raise RemoteGpuNodeError(
+                                "Remote GPU error request identity did not match"
+                            )
+                        payload_job_id = payload.get("job_id")
+                        if payload_job_id is not None and payload_job_id != job_id:
+                            raise RemoteGpuNodeError(
+                                "Remote GPU error job identity did not match"
+                            )
+                        raw_classification = payload.get(
+                            "error_classification",
+                            payload.get("error_code"),
+                        )
+                        if not isinstance(raw_classification, str):
+                            raise RemoteGpuNodeError("Remote GPU error event was invalid")
+                        classification = (
+                            raw_classification
+                            if re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", raw_classification)
+                            else "remote_job_error"
+                        )
+                        terminal_event = True
+                        self._last_execution_metadata.update(
+                            {
+                                "ended_at": datetime.now(UTC).isoformat(),
+                                "completion_status": "error",
+                                "error_classification": classification,
+                            }
+                        )
+                        if classification == "timeout":
+                            raise RemoteGpuInferenceTimeout(
+                                "Remote GPU node reported an inference timeout"
+                            )
+                        raise RemoteGpuJobError(
+                            f"Remote GPU node reported {classification}"
+                        )
+                    else:
+                        raise RemoteGpuNodeError("Remote GPU stream event type was unknown")
+                if not completed:
+                    raise RemoteGpuNodeError(
+                        "Remote GPU stream ended before a completed event"
+                    )
+        except GeneratorExit:
+            if not completed:
+                self._last_execution_metadata.update(
+                    {
+                        "ended_at": datetime.now(UTC).isoformat(),
+                        "completion_status": "cancelled",
+                    }
+                )
+                if job_id is not None:
+                    self._cancel_job_after_failure(job_id)
             raise
-        response = result["response"]
-        if not isinstance(response, str):
-            raise RemoteGpuNodeError("Completed remote job has no response text")
-        return response
+        except httpx.ReadTimeout as error:
+            self._last_execution_metadata.update(
+                {
+                    "ended_at": datetime.now(UTC).isoformat(),
+                    "completion_status": "error",
+                    "error_classification": "timeout",
+                }
+            )
+            if job_id is not None:
+                self._cancel_job_after_failure(job_id)
+            raise RemoteGpuInferenceTimeout("Remote GPU inference timed out") from error
+        except RemoteGpuNodeError as error:
+            if self._last_execution_metadata["completion_status"] == "running":
+                self._last_execution_metadata.update(
+                    {
+                        "ended_at": datetime.now(UTC).isoformat(),
+                        "completion_status": "error",
+                        "error_classification": type(error).__name__,
+                    }
+                )
+            if job_id is not None and not terminal_event and not completed:
+                self._cancel_job_after_failure(job_id)
+            raise
+        except httpx.HTTPError as error:
+            self._last_execution_metadata.update(
+                {
+                    "ended_at": datetime.now(UTC).isoformat(),
+                    "completion_status": "error",
+                    "error_classification": "connection_error",
+                }
+            )
+            if job_id is not None:
+                self._cancel_job_after_failure(job_id)
+            raise RemoteGpuConnectionError(
+                f"HTTPS streaming request failed ({type(error).__name__})"
+            ) from error
+        finally:
+            if self._active_request_id == request_id:
+                self._active_request_id = None
+            if self._active_job_id == job_id:
+                self._active_job_id = None
+
+    def _cancel_job_after_failure(self, job_id: str) -> None:
+        try:
+            self.cancel_job(job_id)
+        except RemoteGpuNodeError as error:
+            self._last_execution_metadata["cancellation_error_classification"] = (
+                type(error).__name__
+            )
+
+    def generate(self, prompt: str, *, timeout_seconds: int | None = None) -> str:
+        return "".join(
+            self._stream_generate(prompt, timeout_seconds=timeout_seconds)
+        )
+
+    def stream_generate(
+        self,
+        prompt: str,
+        *,
+        timeout_seconds: float | None = None,
+    ) -> Iterator[str]:
+        return self._stream_generate(prompt, timeout_seconds=timeout_seconds)
+
+    def stream(self, prompt: str) -> Iterator[str]:
+        return self.stream_generate(prompt)
+
+    def generate_with_tools(
+        self,
+        prompt: str,
+        tools: list[dict[str, Any]] | None = None,
+        *,
+        history: list[Message] | None = None,
+    ) -> GenerationResult:
+
+        if tools or history:
+            raise NotImplementedError(
+                "Remote GPU runtime does not support tools or conversation history"
+            )
+        return GenerationResult(content=self.generate(prompt))
 
     def shutdown(self) -> None:
         self._client.close()
@@ -323,3 +876,31 @@ class RemoteGpuRuntimeAdapter:
 
     def __exit__(self, *_: object) -> None:
         self.shutdown()
+
+
+def _string_or_none(value: object) -> str | None:
+    return value if isinstance(value, str) and value else None
+
+
+def _int_or_none(value: object) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _float_or_none(value: object) -> float | None:
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return float(value)
+    return None
+
+
+def _bytes_from_metric(
+    payload: dict[str, Any],
+    mib_key: str,
+    bytes_key: str,
+) -> int | None:
+    byte_value = _int_or_none(payload.get(bytes_key))
+    if byte_value is not None:
+        return byte_value
+    mib_value = _float_or_none(payload.get(mib_key))
+    if mib_value is not None and mib_value >= 0:
+        return int(mib_value * 1024 * 1024)
+    return None

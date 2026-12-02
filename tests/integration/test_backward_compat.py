@@ -1,23 +1,23 @@
 """Backward compatibility tests: v0.1 behavior preserved when new features disabled (T28)."""
 
 import json
-import shutil
 import subprocess
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
+from pydantic import ValidationError
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from drx.agent.config import (
-    AppConfig,
     AgentConfig,
+    AppConfig,
     IterationConfig,
     MemoryConfig,
     SchedulerConfig,
-    TestConfig,
     ToolsConfig,
 )
 from drx.agent.local import LocalCodingAgent
@@ -26,8 +26,8 @@ from drx.models.project import ProjectRecord
 from drx.models.requirement import RequirementRecord
 from drx.models.run import RunRecord
 from drx.models.task import TaskRecord
-from drx.policy.engine import PolicyEngine
 from drx.runtime.config import RuntimeConfig
+from drx.runtime.types import GenerationResult, Message, RuntimeMetrics
 from drx.storage.database import create_database
 from drx.workspace.manager import WorkspaceManager
 
@@ -83,7 +83,12 @@ def _create_task(session: Session, repository: Path) -> None:
 
 def _make_git_repo(path: Path) -> None:
     subprocess.run(["git", "init", "-b", "main"], cwd=path, check=True, capture_output=True)
-    subprocess.run(["git", "config", "user.name", "Test"], cwd=path, check=True, capture_output=True)
+    subprocess.run(
+        ["git", "config", "user.name", "Test"],
+        cwd=path,
+        check=True,
+        capture_output=True,
+    )
     subprocess.run(
         ["git", "config", "user.email", "test@test.com"], cwd=path, check=True, capture_output=True
     )
@@ -104,12 +109,41 @@ class FixtureRuntime:
     def health_check(self) -> bool:
         return True
 
+    def capabilities(self) -> list[str]:
+        return ["text-generation"]
+
+    def list_models(self) -> list[dict[str, str]]:
+        return [{"id": "fixture"}]
+
+    def metrics(self) -> RuntimeMetrics:
+        return RuntimeMetrics(model_inventory=("fixture",), mock=True)
+
     def generate(self, prompt: str) -> str:
         self.generate_called = True
         return self._diff
 
-    def generate_with_tools(self, prompt: str, **kwargs: object) -> object:
-        return self.generate(prompt)
+    def stream_generate(
+        self, prompt: str, *, timeout_seconds: float | None = None
+    ) -> Iterator[str]:
+        yield self.generate(prompt)
+
+    def stream(self, prompt: str) -> Iterator[str]:
+        yield from self.stream_generate(prompt)
+
+    def cancel(self, request_id: str | None = None) -> bool:
+        return False
+
+    def estimate_capability(self, task: str) -> dict[str, object]:
+        return {"estimated_input_characters": len(task)}
+
+    def generate_with_tools(
+        self,
+        prompt: str,
+        tools: list[dict[str, Any]] | None = None,
+        *,
+        history: list[Message] | None = None,
+    ) -> GenerationResult:
+        return GenerationResult(content=self.generate(prompt))
 
     def shutdown(self) -> None:
         pass
@@ -127,6 +161,31 @@ class TestV01ConfigUpgrade:
         assert config.tools.enabled is False
         assert config.scheduler.enabled is False
         assert config.memory.enabled is False
+
+    def test_multiple_runtime_nodes_require_unique_identity(self) -> None:
+        primary = RuntimeConfig(
+            type="local_gpu",
+            node_id="local-gpu",
+            endpoint="http://127.0.0.1:11434",
+            model="qwen2.5-coder:3b",
+        )
+        config = AppConfig(
+            agent=AgentConfig(id="agent-1", name="Test"),
+            runtime=RuntimeConfig(
+                mode="local",
+                endpoint="http://localhost:8080/v1/chat/completions",
+                model="test",
+            ),
+            runtime_nodes=[primary],
+        )
+        assert config.runtime_nodes == [primary]
+
+        with pytest.raises(ValidationError, match="duplicate runtime node identifier"):
+            AppConfig(
+                agent=AgentConfig(id="agent-1", name="Test"),
+                runtime=primary,
+                runtime_nodes=[primary],
+            )
 
     def test_new_config_fields_have_safe_defaults(self) -> None:
         config = AppConfig(

@@ -2,9 +2,9 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from drx.runtime.config import RuntimeConfig
+from drx.runtime.config import RuntimeConfig, resolve_runtime_node_id
 
 
 class WorkspaceConfig(BaseModel):
@@ -79,6 +79,7 @@ class AppConfig(BaseModel):
 
     agent: AgentConfig
     runtime: RuntimeConfig
+    runtime_nodes: list[RuntimeConfig] = Field(default_factory=list)
     workspace: WorkspaceConfig = Field(default_factory=WorkspaceConfig)
     test: TestConfig = Field(default_factory=TestConfig)
     security: SecurityConfig = Field(default_factory=SecurityConfig)
@@ -87,6 +88,16 @@ class AppConfig(BaseModel):
     context: ContextConfig = Field(default_factory=ContextConfig)
     scheduler: SchedulerConfig = Field(default_factory=SchedulerConfig)
     memory: MemoryConfig = Field(default_factory=MemoryConfig)
+
+    @model_validator(mode="after")
+    def validate_runtime_nodes(self) -> "AppConfig":
+        identifiers: set[str] = set()
+        for runtime in [self.runtime, *self.runtime_nodes]:
+            node_id = resolve_runtime_node_id(runtime)
+            if node_id in identifiers:
+                raise ValueError(f"duplicate runtime node identifier: {node_id}")
+            identifiers.add(node_id)
+        return self
 
 
 def load_config(path: str | Path = ".drx/config.yaml") -> AppConfig:

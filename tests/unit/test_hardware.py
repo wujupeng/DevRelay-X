@@ -18,7 +18,7 @@ def test_gpu_discovery_reports_unavailable_without_blocking() -> None:
 def test_gpu_discovery_reports_total_and_free_vram() -> None:
     def command_runner(command: list[str], _timeout: float) -> subprocess.CompletedProcess[str]:
         output = (
-            "NVIDIA GeForce GTX, 6144 MiB, 5120 MiB, 555.42\n"
+            "NVIDIA GeForce GTX, 6144 MiB, 5120 MiB, 555.42, 37\n"
             if len(command) > 1
             else "CUDA Version: 12.5\n"
         )
@@ -30,3 +30,4 @@ def test_gpu_discovery_reports_total_and_free_vram() -> None:
     assert report["devices"][0]["memory_bytes"] == 6 * 1024**3
     assert report["devices"][0]["memory_free_bytes"] == 5 * 1024**3
     assert report["devices"][0]["driver"] == "555.42"
+    assert report["devices"][0]["utilization_percent"] == 37

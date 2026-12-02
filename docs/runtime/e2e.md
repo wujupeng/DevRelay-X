@@ -18,3 +18,34 @@ do not create production acceptance records.
 variable is unset. The test verifies a real model-generated change, pytest,
 local commit, Evidence, and all seven Gate results; keep the runtime on loopback
 and use an SSH tunnel when it runs on another host.
+
+## Remote GPU runtime contract
+
+`drx init --runtime-type remote_gpu` creates a secret-free configuration
+template for the Node HTTPS API. Set `runtime.ca_bundle_file` to an approved CA
+bundle and provision the configured `runtime.token_env_var` through the process
+environment. `drx config validate` validates the URL, model, bounds, token
+environment-variable name, and CA file without contacting the node.
+
+The remote adapter uses HTTPS with certificate verification and Bearer
+authentication. It submits a job to `POST /api/v1/inference`, then consumes the
+job's actual `text/event-stream` from `GET /api/v1/jobs/{job_id}/stream`.
+Request/job identity and the final job status are validated; runtime failures
+do not fall back to local or mock inference. The Node defaults to
+`inference_backend: mock`; selecting `ollama` explicitly makes it call only its
+own `127.0.0.1:11434` Ollama API. The isolated backend and stream tests use
+transport fakes and do not establish that a GPU or a production node is
+available.
+
+Use `drx runtime list`, `health`, `models`, `metrics`, and `test` to inspect the
+configured runtime. `drx init --runtime-type local_gpu` configures only the
+loopback Ollama API; it does not expose port 11434 to the LAN. Runtime pools can
+combine this local adapter with Remote GPU nodes. Selection probes model
+availability and observed resource data, and Evidence records the selected node,
+selection metrics, and any explicitly attempted re-selections. A remote
+candidate must report `mock=false`; failures do not fall back to mock inference.
+
+`test` runs a synthetic prompt on the primary configured runtime and prints
+metadata, not generated content. Unit and contract tests use isolated transports;
+they do not contact the `.2` or `.3` machines and are not a real A400 acceptance
+result.

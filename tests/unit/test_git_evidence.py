@@ -82,6 +82,77 @@ def test_git_diff_accepts_a_complete_markdown_diff_fence(tmp_path: Path) -> None
     )
 
 
+def test_write_files_strips_outer_markdown_fences_from_each_file(
+    tmp_path: Path,
+) -> None:
+    repository = tmp_path / "repo"
+    _init_repository(repository)
+    collector = GitEvidenceCollector(repository)
+    output = (
+        "===FILE: hello_remote_gpu.py===\n"
+        "\n"
+        "```python\n"
+        "def fibonacci(n: int) -> int:\n"
+        "    return n\n"
+        "```\n"
+        "\n"
+        "===ENDFILE===\n"
+        "===FILE: tests/test_hello_remote_gpu.py===\n"
+        "```python\n"
+        "def test_fibonacci() -> None:\n"
+        "    assert True\n"
+        "```\n"
+        "===ENDFILE===\n"
+    )
+
+    written = collector.write_files(output)
+
+    assert written == ["hello_remote_gpu.py", "tests/test_hello_remote_gpu.py"]
+    assert (repository / "hello_remote_gpu.py").read_text(encoding="utf-8") == (
+        "def fibonacci(n: int) -> int:\n"
+        "    return n\n"
+    )
+    assert (
+        repository / "tests" / "test_hello_remote_gpu.py"
+    ).read_text(encoding="utf-8") == (
+        "def test_fibonacci() -> None:\n"
+        "    assert True\n"
+    )
+
+
+def test_write_files_uses_next_block_and_eof_as_implicit_file_boundaries(
+    tmp_path: Path,
+) -> None:
+    repository = tmp_path / "repo"
+    _init_repository(repository)
+    collector = GitEvidenceCollector(repository)
+
+    written = collector.write_files(
+        "===FILE: hello_remote_gpu.py===\n"
+        "```python\n"
+        "def fibonacci(n: int) -> int:\n"
+        "    return n\n"
+        "```\n"
+        "===FILE: tests/test_hello_remote_gpu.py===\n"
+        "```python\n"
+        "def test_fibonacci() -> None:\n"
+        "    assert True\n"
+        "```\n"
+    )
+
+    assert written == ["hello_remote_gpu.py", "tests/test_hello_remote_gpu.py"]
+    assert (repository / "hello_remote_gpu.py").read_text(encoding="utf-8") == (
+        "def fibonacci(n: int) -> int:\n"
+        "    return n\n"
+    )
+    assert (
+        repository / "tests" / "test_hello_remote_gpu.py"
+    ).read_text(encoding="utf-8") == (
+        "def test_fibonacci() -> None:\n"
+        "    assert True\n"
+    )
+
+
 def test_git_diff_rejects_secret_files_and_path_traversal(tmp_path: Path) -> None:
     repository = tmp_path / "repo"
     _init_repository(repository)

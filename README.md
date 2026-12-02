@@ -2,6 +2,8 @@
 
 **AI software delivery relay, orchestration, governance, and evidence platform.**
 
+**Latest release: v0.2.0**
+
 DevRelay-X turns AI-assisted software development into a controlled, evidence-driven delivery workflow. It coordinates coding agents, model runtimes, isolated Git workspaces, tests, tools, memory/context, scheduling, and governance gates while keeping project state and acceptance decisions under the control plane.
 
 > **Core principle:** an Agent's message, generated diff, successful test command, or Git commit does **not** independently declare a task accepted. Terminal outcomes are determined from persisted evidence and Gate Engine decisions.
@@ -104,7 +106,7 @@ DevRelay-X is built around explicit authorization boundaries:
 
 ### Requirements
 
-- Python 3.12+
+- Python 3.12 or later
 - Git
 - SQLite, included with Python
 - A configured HTTP-compatible local model runtime for live generation tests
@@ -312,30 +314,27 @@ A missing external environment capability should be reported as **HOLD**, not re
 
 ## Project Status
 
-DevRelay-X is an actively developed research/engineering project.
+DevRelay-X v0.2.0 is the first formal release of the v0.2 capability line.
+The release was validated with 281 passing tests; seven environment-dependent
+tests were skipped. The documented P3-REAL-A400-09 acceptance covers the tested
+Debian Node-002/A400 deployment only and is not a general deployment guarantee.
 
-The current development line includes the v0.2 capability set while some package/version metadata may lag the capability line. Release readiness should therefore be determined from the actual commit, test evidence, and governance validation rather than a README version label alone.
-
-Current major workstreams include:
-
-- AI coding-agent orchestration;
-- governance and evidence integrity;
-- local and remote model runtimes;
-- remote GPU execution;
-- planning and dependency graphs;
-- bounded iteration and failure recovery;
-- controlled tool execution;
-- context and memory;
-- auditability and Git evidence.
+See the [P3-REAL-A400-09 root-cause and acceptance report](docs/evidence/P3-REAL-A400-09-ROOT-CAUSE.md)
+and [sanitized evidence bundle](docs/evidence/P3-REAL-A400-09-EVIDENCE.json)
+for the environment-specific results and limitations.
 
 ## Documentation
 
 - [Architecture](docs/architecture/overview.md)
-- [Local Node Setup](docs/local-node/setup.md)
 - [Runtime Configuration](docs/runtime/configuration.md)
+- [Agent and Remote Runtime E2E](docs/runtime/e2e.md)
+- [Remote GPU Relay Protocol](docs/relay-protocol.md)
+- [Windows GPU Node](docs/windows-gpu-node.md)
 - [Evidence Model](docs/evidence/model.md)
-- [Gate Engine](docs/gates/engine.md)
+- [P3-REAL-A400-09 Acceptance Report](docs/evidence/P3-REAL-A400-09-ROOT-CAUSE.md)
+- [Changelog](CHANGELOG.md)
 
 ## License
 
-See the repository for the applicable project license and source distribution terms.
+No `LICENSE` file is currently included. Consult the project maintainers for
+licensing and redistribution terms before using or redistributing the project.

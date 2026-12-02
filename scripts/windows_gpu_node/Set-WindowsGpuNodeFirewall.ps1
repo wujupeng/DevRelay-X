@@ -1,6 +1,6 @@
 param(
     [string]$PythonExe = "",
-    [string]$LocalAddress = "192.168.2.85",
+    [string]$LocalAddress = "192.168.2.2",
     [string]$RemoteAddress = "192.168.2.3",
     [int]$Port = 8765,
     [switch]$Remove
