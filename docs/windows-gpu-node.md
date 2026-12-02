@@ -102,5 +102,8 @@ file and timestamped process stdout/stderr files.
 - P1 is not a production deployment or LAN-accessible node.
 - Real model execution, Ollama integration, remote Debian connectivity, TLS
   provisioning, firewall changes, and node registration are out of scope.
+- This mock-only service does not implement the SSE stream endpoint required by
+  `RemoteGpuRuntimeAdapter`; adapter contract tests use an isolated HTTP
+  transport and do not prove deployed Node or GPU behavior.
 - RDP-disconnect and startup-task behavior require validation on the target
   Windows host and are not established by repository tests.
