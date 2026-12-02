@@ -11,6 +11,7 @@ import yaml
 from pydantic import ValidationError
 from sqlalchemy import select
 
+from drx import __version__
 from drx.agent.config import AppConfig, load_config
 from drx.agent.local import LocalCodingAgent
 from drx.deployment.readiness import ModelMemoryProfile, create_readiness_report
@@ -140,7 +141,7 @@ def status() -> None:
     """Show the current local control-plane status."""
     database = Path(".drx/devrelay.sqlite")
     state = "initialized" if database.exists() else "not initialized"
-    typer.echo(f"DevRelay-X v0.1: {state}")
+    typer.echo(f"DevRelay-X v{__version__}: {state}")
 
 
 @node_app.command("list")

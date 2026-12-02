@@ -1,11 +1,13 @@
 from fastapi import FastAPI
 
-app = FastAPI(title="DevRelay-X", version="0.1.0")
+from drx import __version__
+
+app = FastAPI(title="DevRelay-X", version=__version__)
 
 
 @app.get("/")
 def root() -> dict[str, str]:
-    return {"name": "DevRelay-X", "version": "0.1.0"}
+    return {"name": "DevRelay-X", "version": __version__}
 
 
 @app.get("/health")

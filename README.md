@@ -1,39 +1,72 @@
 # DevRelay-X
 
-DevRelay-X v0.1 is an AI software delivery relay and governance platform. It runs
-local coding tasks in isolated Git workspaces and determines run/task outcomes
-from persisted execution evidence. Agent output, commits, and a successful test
-command do not independently declare a task accepted.
+**Release v0.2.0** · Python 3.12+
+
+DevRelay-X is a governed AI coding agent and runtime relay. It runs coding tasks
+in isolated Git workspaces, routes generation to configured local or remote
+models, executes tests, and decides task outcomes from persisted evidence and
+policy gates—not from a model's completion claim.
+
+## What it provides
+
+- **Governed Agent runs:** task-scoped workspaces, policy checks, bounded
+  execution, test results, Git state, and G0–G6 gate evidence.
+- **Runtime choices:** loopback HTTP-compatible models, local Ollama GPU
+  inference, and remote GPU Nodes.
+- **Remote GPU relay:** trusted HTTPS certificates, Bearer authentication,
+  queued inference jobs, SSE result streaming, cancellation, and explicit
+  runtime/backend/mock metadata.
+- **Fail-closed routing:** a failed remote runtime does not silently fall back
+  to a local or mock model.
+- **Windows GPU Node:** a separately managed Node service with a safe mock
+  default and an opt-in Ollama backend.
+
+The v0.2.0 real A400 acceptance was performed against a specific Debian
+Node-002 deployment. See the [P3-REAL-A400-09 report](docs/evidence/P3-REAL-A400-09-ROOT-CAUSE.md)
+and its [sanitized evidence bundle](docs/evidence/P3-REAL-A400-09-EVIDENCE.json).
+That environment-specific result is not a guarantee that another GPU Node is
+deployed or configured.
 
 ## Requirements
 
-- Python 3.12+
+- Python 3.12 or later
 - Git
-- A local HTTP-compatible LLM runtime exposing a chat-completion endpoint
-- SQLite (included with Python)
+- A local HTTP-compatible model runtime, local Ollama, or an authorized remote
+  GPU Node, depending on the selected runtime
 
 ## Install
+
+PowerShell:
 
 ```powershell
 py -3.12 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install -e ".[dev]"
+```
+
+Create a generic local configuration from the example:
+
+```powershell
 Copy-Item config.example.yaml .drx\config.yaml
 ```
 
-Edit `.drx/config.yaml` to set the actual local runtime endpoint and model ID.
-The adapter only accepts loopback HTTP(S) endpoints and does not store API keys.
-The `.drx/` directory is ignored by Git.
+Or create a runtime-specific configuration:
 
-For a secret-free remote GPU configuration template, run
-`drx init --runtime-type remote_gpu`. Configure a trusted CA file and provide
-the configured Bearer token through its environment-variable name. The Windows
-GPU Node uses a mock backend by default; real Ollama execution must be selected
-explicitly and is not established by local contract tests.
+```powershell
+drx init --runtime-type local_gpu
+drx init --runtime-type remote_gpu
+```
 
-## Local Agent Flow
+`drx init` initializes the local SQLite database and writes a configuration
+template only when the target config file does not already exist. Review the
+generated `.drx/config.yaml` before running tasks. Keep Bearer values out of the
+configuration file; provide credentials through the configured environment
+variable. `.drx/` is ignored by Git.
 
-Create a task that points to a Git repository:
+## Run a coding task
+
+Initialize DevRelay-X, create a task for a Git repository, check the selected
+runtime, and run the Agent:
 
 ```powershell
 drx init
@@ -47,9 +80,7 @@ drx runtime health
 drx agent run DRX-DEMO-001
 ```
 
-The Agent receives only a deterministic task prompt and returns a unified diff.
-DevRelay-X validates/applies it, runs detected Python tests, collects Git state,
-persists evidence, and invokes the Gate Engine:
+Inspect the persisted run and its decisions:
 
 ```powershell
 drx run show <run-id>
@@ -57,21 +88,25 @@ drx run evidence <run-id>
 drx gate show <run-id>
 ```
 
-No automatic Git commit, push, merge, or deployment is performed. Workspaces are
-created under `~/.devrelay-x/workspaces` by default and retained for review.
+Workspaces are isolated from the control repository and retained for review.
+When enabled by policy, a passing run can create a local workspace commit;
+DevRelay-X does not push, merge, or deploy the task changes.
 
-## API and Node
+## Runtime security
 
-```powershell
-python -m uvicorn drx.api:app --reload
-drx node health
-drx node list
-```
+The local Ollama runtime is restricted to `127.0.0.1:11434`. Remote GPU
+configuration uses HTTPS with certificate validation and Bearer authentication.
+The adapter submits `POST /api/v1/inference`, then reads the job's SSE stream
+from `GET /api/v1/jobs/{job_id}/stream`. The Node's Ollama service must remain
+loopback-only; do not expose port 11434 to the LAN.
 
-The v0.1 API currently exposes `GET /` and `GET /health`. `drx node list`
-captures hardware details as `Node-001` evidence; GPU discovery is optional.
+The Windows GPU Node also binds to loopback by default, requires Bearer
+authentication, and uses `inference_backend: mock` unless Ollama is explicitly
+selected. See [Windows GPU Node setup](docs/windows-gpu-node.md) and the
+[remote GPU relay protocol](docs/relay-protocol.md) before configuring a
+cross-host deployment.
 
-## Development
+## Development and validation
 
 ```powershell
 pytest
@@ -79,6 +114,8 @@ ruff check .
 mypy drx
 ```
 
-See [architecture](docs/architecture/overview.md), [local node](docs/local-node/setup.md),
-[runtime](docs/runtime/configuration.md), [evidence](docs/evidence/model.md), and
-[gates](docs/gates/engine.md) for boundaries, configuration and troubleshooting.
+See the [architecture overview](docs/architecture/overview.md),
+[runtime configuration](docs/runtime/configuration.md),
+[Agent and remote runtime E2E notes](docs/runtime/e2e.md),
+[evidence and gates](docs/evidence/model.md), and
+[changelog](CHANGELOG.md) for additional detail.
