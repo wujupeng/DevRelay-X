@@ -90,10 +90,12 @@ def test_write_files_strips_outer_markdown_fences_from_each_file(
     collector = GitEvidenceCollector(repository)
     output = (
         "===FILE: hello_remote_gpu.py===\n"
+        "\n"
         "```python\n"
         "def fibonacci(n: int) -> int:\n"
         "    return n\n"
         "```\n"
+        "\n"
         "===ENDFILE===\n"
         "===FILE: tests/test_hello_remote_gpu.py===\n"
         "```python\n"

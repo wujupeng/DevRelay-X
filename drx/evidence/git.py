@@ -69,12 +69,24 @@ class GitEvidenceCollector:
                         break
                     content_lines.append(lines[i])
                     i += 1
-                if (
-                    len(content_lines) >= 2
-                    and content_lines[0].strip().startswith("```")
-                    and content_lines[-1].strip() == "```"
+                content_start = 0
+                content_end = len(content_lines)
+                while (
+                    content_start < content_end
+                    and not content_lines[content_start].strip()
                 ):
-                    content_lines = content_lines[1:-1]
+                    content_start += 1
+                while (
+                    content_end > content_start
+                    and not content_lines[content_end - 1].strip()
+                ):
+                    content_end -= 1
+                if (
+                    content_end - content_start >= 2
+                    and content_lines[content_start].strip().startswith("```")
+                    and content_lines[content_end - 1].strip() == "```"
+                ):
+                    content_lines = content_lines[content_start + 1:content_end - 1]
                 files.append((file_marker_path, "\n".join(content_lines) + "\n"))
                 if i < len(lines) and lines[i].strip() == "===ENDFILE===":
                     i += 1
