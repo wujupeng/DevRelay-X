@@ -1,121 +1,341 @@
 # DevRelay-X
 
-**Release v0.2.0** · Python 3.12+
+**AI software delivery relay, orchestration, governance, and evidence platform.**
 
-DevRelay-X is a governed AI coding agent and runtime relay. It runs coding tasks
-in isolated Git workspaces, routes generation to configured local or remote
-models, executes tests, and decides task outcomes from persisted evidence and
-policy gates—not from a model's completion claim.
+DevRelay-X turns AI-assisted software development into a controlled, evidence-driven delivery workflow. It coordinates coding agents, model runtimes, isolated Git workspaces, tests, tools, memory/context, scheduling, and governance gates while keeping project state and acceptance decisions under the control plane.
 
-## What it provides
+> **Core principle:** an Agent's message, generated diff, successful test command, or Git commit does **not** independently declare a task accepted. Terminal outcomes are determined from persisted evidence and Gate Engine decisions.
 
-- **Governed Agent runs:** task-scoped workspaces, policy checks, bounded
-  execution, test results, Git state, and G0–G6 gate evidence.
-- **Runtime choices:** loopback HTTP-compatible models, local Ollama GPU
-  inference, and remote GPU Nodes.
-- **Remote GPU relay:** trusted HTTPS certificates, Bearer authentication,
-  queued inference jobs, SSE result streaming, cancellation, and explicit
-  runtime/backend/mock metadata.
-- **Fail-closed routing:** a failed remote runtime does not silently fall back
-  to a local or mock model.
-- **Windows GPU Node:** a separately managed Node service with a safe mock
-  default and an opt-in Ollama backend.
+## What DevRelay-X Does
 
-The v0.2.0 real A400 acceptance was performed against a specific Debian
-Node-002 deployment. See the [P3-REAL-A400-09 report](docs/evidence/P3-REAL-A400-09-ROOT-CAUSE.md)
-and its [sanitized evidence bundle](docs/evidence/P3-REAL-A400-09-EVIDENCE.json).
-That environment-specific result is not a guarantee that another GPU Node is
-deployed or configured.
+- **Local Coding Agent** — executes authorized coding tasks in isolated managed workspaces.
+- **Model Runtime abstraction** — separates the Agent from local and remote model backends.
+- **Runtime Factory** — creates explicitly configured local or remote GPU runtimes.
+- **Planner / Dependency Graph** — decomposes work into subtasks and validates dependencies.
+- **Scheduler** — coordinates bounded parallel execution and prevents duplicate task execution.
+- **Iteration / Retry** — supports bounded correction loops with per-iteration evidence.
+- **Failure Feedback** — feeds verified execution failures back into subsequent iterations.
+- **Tool Dispatcher** — provides policy-controlled file, shell, search, and related capabilities.
+- **Context Manager** — supports full, retrieval, and summarized context strategies.
+- **Memory Store** — supports scoped project/workspace memory with conflict and signature handling.
+- **Audit Logger** — records runtime, planner, iteration, tool, policy, memory, context, and gate events.
+- **Evidence system** — records execution, tests, Git state, and gate evidence.
+- **Gate Engine** — makes PASS / FAIL / BLOCKED decisions from verified evidence.
+- **Remote GPU Runtime** — supports authenticated remote inference without exposing Ollama directly.
+- **3B model adaptation** — supports structured FILE and INSERT output markers for coding workflows.
 
-## Requirements
+## Architecture
+
+    Control Plane
+          |
+          +-- Planner / Dependency Graph
+          +-- Scheduler / Iteration / Retry
+          +-- Context / Memory / Audit
+          |
+          v
+      Coding Agent
+          |
+          +-- Workspace + Git
+          +-- Model Runtime Factory
+          +-- Tool Dispatcher
+          |
+          +--------------------+
+          |                    |
+          v                    v
+    Local Runtime        Remote GPU Runtime
+          |                    |
+          +----------+---------+
+                     v
+                Test Runner
+                     |
+                     v
+                  Evidence
+                     |
+                     v
+                 Gate Engine
+                G0 ... G6
+                     |
+             PASS / FAIL / BLOCKED
+
+The control plane owns project/task/run state, persistence, evidence, and gate decisions. The Agent coordinates execution but cannot self-declare PASS.
+
+## Governance Model
+
+The Gate Engine evaluates seven gates:
+
+| Gate | Meaning |
+| --- | --- |
+| G0 | Environment |
+| G1 | Workspace |
+| G2 | Task |
+| G3 | Execution |
+| G4 | Test |
+| G5 | Git |
+| G6 | Evidence |
+
+A gate is:
+
+- true — verified evidence passed.
+- false — verified evidence failed.
+- null — required evidence is unavailable.
+
+**PASS requires all required gates to have verified evidence.** Missing runtime, task criteria, workspace, tests, Git evidence, or evidence records cannot be silently converted into PASS.
+
+This is intentionally fail-closed.
+
+## Security Boundaries
+
+DevRelay-X is built around explicit authorization boundaries:
+
+- Agents do not own project state or acceptance decisions.
+- Gate decisions are controlled by the Gate Engine.
+- Unknown policy actions are denied by default.
+- Tool capabilities are explicit rather than arbitrary.
+- Managed workspaces are isolated from the control repository.
+- Workspace-relative path validation protects against path escape and sensitive-file access.
+- Shell capabilities are policy-controlled rather than equivalent to unrestricted remote administration.
+- Git push, merge, deployment, and other privileged operations are not implicit Agent capabilities.
+- Remote GPU inference uses a dedicated authenticated runtime boundary instead of exposing Ollama directly.
+- Remote runtime fallback is explicit configuration, not an implicit recovery path.
+- Iteration and retry loops are bounded and retain execution evidence.
+- Memory and context are scoped so they cannot silently override policy or gate decisions.
+
+## Local Development
+
+### Requirements
 
 - Python 3.12 or later
 - Git
-- A local HTTP-compatible model runtime, local Ollama, or an authorized remote
-  GPU Node, depending on the selected runtime
+- SQLite, included with Python
+- A configured HTTP-compatible local model runtime for live generation tests
 
-## Install
+### Install
 
-PowerShell:
+    py -3.12 -m venv .venv
+    .\.venv\Scripts\Activate.ps1
+    python -m pip install -e ".[dev]"
+    Copy-Item config.example.yaml .drx\config.yaml
 
-```powershell
-py -3.12 -m venv .venv
-.\.venv\Scripts\Activate.ps1
-python -m pip install -e ".[dev]"
-```
+Configure .drx/config.yaml with the intended runtime and model.
 
-Create a generic local configuration from the example:
+Runtime configuration is deliberately restricted: credentials in runtime URLs are rejected, and the standard local runtime path is loopback-only.
 
-```powershell
-Copy-Item config.example.yaml .drx\config.yaml
-```
+### Run a Local Coding Task
 
-Or create a runtime-specific configuration:
+    drx init
 
-```powershell
-drx init --runtime-type local_gpu
-drx init --runtime-type remote_gpu
-```
+    drx task create DRX-DEMO-001 \
+      --project-id demo \
+      --project-name Demo \
+      --repository C:\\path\\to\\your\\git\\repository \
+      --title "Implement example" \
+      --objective "Implement the requested change" \
+      --acceptance-criterion "Configured tests pass"
 
-`drx init` initializes the local SQLite database and writes a configuration
-template only when the target config file does not already exist. Review the
-generated `.drx/config.yaml` before running tasks. Keep Bearer values out of the
-configuration file; provide credentials through the configured environment
-variable. `.drx/` is ignored by Git.
+    drx runtime health
+    drx agent run DRX-DEMO-001
 
-## Run a coding task
+Inspect the resulting evidence and gate decision:
 
-Initialize DevRelay-X, create a task for a Git repository, check the selected
-runtime, and run the Agent:
+    drx run show <run-id>
+    drx run evidence <run-id>
+    drx gate show <run-id>
 
-```powershell
-drx init
-drx task create DRX-DEMO-001 `
-  --project-id demo --project-name Demo `
-  --repository C:\path\to\your\git\repository `
-  --title "Implement example" `
-  --objective "Implement the requested change" `
-  --acceptance-criterion "Configured tests pass"
-drx runtime health
-drx agent run DRX-DEMO-001
-```
+Managed workspaces are created under ~/.devrelay-x/workspaces by default and retained for review.
 
-Inspect the persisted run and its decisions:
+## Runtime and Remote GPU
 
-```powershell
-drx run show <run-id>
-drx run evidence <run-id>
-drx gate show <run-id>
-```
+The runtime layer separates the coding Agent from model execution.
 
-Workspaces are isolated from the control repository and retained for review.
-When enabled by policy, a passing run can create a local workspace commit;
-DevRelay-X does not push, merge, or deploy the task changes.
+Supported runtime concepts include:
 
-## Runtime security
+- local HTTP-compatible model runtimes;
+- explicit runtime factory selection;
+- remote GPU runtime adapters;
+- health, capability, model, metrics, generation, streaming, and cancellation operations;
+- authenticated remote node communication;
+- bounded scheduling and resource handling.
 
-The local Ollama runtime is restricted to `127.0.0.1:11434`. Remote GPU
-configuration uses HTTPS with certificate validation and Bearer authentication.
-The adapter submits `POST /api/v1/inference`, then reads the job's SSE stream
-from `GET /api/v1/jobs/{job_id}/stream`. The Node's Ollama service must remain
-loopback-only; do not expose port 11434 to the LAN.
+For remote GPU deployments, DevRelay-X deliberately does **not** require exposing Ollama's native port to the LAN. A dedicated Node Agent can provide the controlled runtime boundary while Ollama remains loopback-bound on the GPU host.
 
-The Windows GPU Node also binds to loopback by default, requires Bearer
-authentication, and uses `inference_backend: mock` unless Ollama is explicitly
-selected. See [Windows GPU Node setup](docs/windows-gpu-node.md) and the
-[remote GPU relay protocol](docs/relay-protocol.md) before configuring a
-cross-host deployment.
+The current development environment includes an RTX A400 4 GB remote GPU path and a 3B coding-model adaptation. Real GPU inference must be established by runtime evidence; a mock response is not equivalent to real inference.
 
-## Development and validation
+## Coding Output Protocol
 
-```powershell
-pytest
-ruff check .
-mypy drx
-```
+The coding runtime can consume structured model output such as:
 
-See the [architecture overview](docs/architecture/overview.md),
-[runtime configuration](docs/runtime/configuration.md),
-[Agent and remote runtime E2E notes](docs/runtime/e2e.md),
-[evidence and gates](docs/evidence/model.md), and
-[changelog](CHANGELOG.md) for additional detail.
+    ===FILE: src/example.py===
+    print("hello")
+    ===ENDFILE===
+
+    ===INSERT: src/example.py===
+    # additional code
+    ===ENDINSERT===
+
+Workspace mutation remains subject to path validation, Git evidence collection, tests, and the Gate Engine. Structured output does not bypass governance.
+
+## Tools
+
+Tool execution is capability- and policy-controlled.
+
+The v0.2 capability line includes:
+
+- file read;
+- file write;
+- file edit;
+- Bash execution;
+- search execution;
+- registered tool dispatch;
+- policy checks around tool calls;
+- protected-file and workspace-boundary validation.
+
+Tool availability is not equivalent to unrestricted system administration. Sensitive files and dangerous operations remain protected by policy.
+
+## Iteration and Failure Recovery
+
+DevRelay-X supports bounded execution loops:
+
+    RUNNING
+       |
+       +-- test PASS ------> evidence ------> gates
+       |
+       +-- test FAIL
+              |
+              v
+          ITERATING
+              |
+              v
+        corrected diff
+              |
+              v
+          TEST_PASS
+              |
+              v
+        final Git/Evidence
+              |
+              v
+          Gate Engine
+
+Each iteration is intended to retain:
+
+- iteration number;
+- prompt/input association;
+- execution result;
+- test result;
+- evidence;
+- final workspace/Git state.
+
+Iteration is a correction mechanism, not an alternative authority for acceptance.
+
+## Planner and Scheduler
+
+The planner represents work as a dependency graph rather than treating a project as one opaque Agent call.
+
+The scheduler supports bounded concurrency and explicit task states such as:
+
+    WAITING -> RUNNING -> COMPLETED
+                         +-> FAILED
+
+Dependency cycles and invalid task structures are expected to block execution rather than being silently ignored.
+
+## Evidence and Git
+
+Evidence is a first-class part of the delivery lifecycle.
+
+A typical run tracks:
+
+- task identity and acceptance criteria;
+- environment evidence;
+- workspace identity;
+- runtime identity;
+- execution results;
+- test results;
+- initial/final Git state;
+- changed files and diffs;
+- commit information when commits are explicitly enabled;
+- gate decisions;
+- audit events.
+
+A successful test alone is insufficient. Evidence must describe the actual final state being accepted.
+
+The Agent does not implicitly push, merge, or deploy.
+
+## API and CLI
+
+Start the API locally:
+
+    python -m uvicorn drx.api:app --reload
+
+Useful CLI areas include:
+
+    drx runtime ...
+    drx node ...
+    drx task ...
+    drx agent ...
+    drx run ...
+    drx gate ...
+    drx iteration ...
+    drx tool ...
+    drx memory ...
+
+Use the installed version for the exact command surface:
+
+    drx --help
+    drx <command> --help
+
+## Development and Validation
+
+Run the core quality checks:
+
+    python -m pytest -q
+    ruff check .
+    mypy drx
+
+Governance-sensitive changes should additionally cover:
+
+- Gate Authority and immutable PASS records;
+- forged or illegal state transitions;
+- evidence/signature binding;
+- backward compatibility;
+- tool policy enforcement;
+- workspace and secret-file protection;
+- bounded iteration;
+- runtime factory behavior;
+- remote GPU failure and fallback behavior;
+- planner dependency validation;
+- scheduler duplicate-execution prevention;
+- memory/context isolation;
+- audit-log completeness;
+- Git Evidence consistency.
+
+A missing external environment capability should be reported as **HOLD**, not represented as a fabricated PASS. A governance bypass, silent remote fallback, evidence corruption, or policy bypass is a release-blocking defect.
+
+## Project Status
+
+DevRelay-X is an actively developed research/engineering project.
+
+The current development line includes the v0.2 capability set while some package/version metadata may lag the capability line. Release readiness should therefore be determined from the actual commit, test evidence, and governance validation rather than a README version label alone.
+
+Current major workstreams include:
+
+- AI coding-agent orchestration;
+- governance and evidence integrity;
+- local and remote model runtimes;
+- remote GPU execution;
+- planning and dependency graphs;
+- bounded iteration and failure recovery;
+- controlled tool execution;
+- context and memory;
+- auditability and Git evidence.
+
+## Documentation
+
+- [Architecture](docs/architecture/overview.md)
+- [Local Node Setup](docs/local-node/setup.md)
+- [Runtime Configuration](docs/runtime/configuration.md)
+- [Evidence Model](docs/evidence/model.md)
+- [Gate Engine](docs/gates/engine.md)
+
+## License
+
+See the repository for the applicable project license and source distribution terms.
