@@ -1,0 +1,2175 @@
+{
+  "schema_version": 1,
+  "generated_at_utc": "2026-12-02T05:50:13.979464+00:00",
+  "privacy": {
+    "secret_values_included": false,
+    "model_response_body_included": false,
+    "credential_value_recorded": false
+  },
+  "source_evidence_paths_on_debian": [
+    "/home/debian/DevRelay-X-worktrees/p3-real-a400/.drx/evidence/p3-real-a400-09-stability-20261202.json",
+    "/home/debian/DevRelay-X-worktrees/p3-real-a400/.drx/evidence/p3-real-a400-09-agent-e2e-retry6.json"
+  ],
+  "revisions": {
+    "stability_test_control_plane_commit": "534f0861085968d01897641534c359b362fc63df",
+    "final_agent_control_plane_commit": "7faec8bed22a523b30b5da74df60d1a6ae956d7f",
+    "gpu_node_agent_commit": "51f9f4d9c775269fe4fa91cf14bfee8f16c2502f",
+    "agent_workspace_final_commit": "74f490848fdb697208745c9f0125a55463726c15"
+  },
+  "root_cause": {
+    "summary": "A duplicate user-scoped Ollama service competed with the system Ollama service. The user service repeatedly failed to bind the already-owned loopback port and retried; the user Node unit declared Requires=ollama.service and After=ollama.service, propagating those retries into Node stop/restart operations.",
+    "timeline": [
+      {
+        "at": "2026-12-02T09:33:43.658+08:00",
+        "actor": "systemd --user PID 2440, UID 1000",
+        "event": "user Ollama restart attempt #186 was scheduled and dependency propagation began stopping the Node user unit"
+      },
+      {
+        "at": "2026-12-02T09:35:13.908+08:00",
+        "actor": "systemd --user",
+        "event": "Node 90-second stop timeout expired; PIDs 8881 and 8922 received SIGKILL; restart sequence followed"
+      }
+    ],
+    "attribution": "The user systemd manager is evidenced as the immediate stop initiator. The original human/process that enabled the duplicate user Ollama unit could not be established.",
+    "evidence_gap": "auditd was unavailable; auth-log evidence needed interactive administrator access and was not available. No original enabler is inferred.",
+    "repair": {
+      "backup_path": "/home/debian/.config/systemd/user/devrelay-a400-gpu-node.service.p3-real-a400-09.before-20261202T1017.bak",
+      "changes": [
+        "Removed the erroneous After=ollama.service and Requires=ollama.service dependencies from the user-scoped DevRelay Node unit.",
+        "Disabled and stopped the duplicate user-scoped Ollama unit.",
+        "Kept the system-scoped Ollama service and loopback-only Ollama configuration unchanged."
+      ]
+    }
+  },
+  "code_fixes": [
+    {
+      "commit": "a105cff",
+      "summary": "Wire configured iteration settings into LocalCodingAgent."
+    },
+    {
+      "commit": "c351641",
+      "summary": "Recover incomplete generated file blocks at following delimiters or EOF."
+    },
+    {
+      "commit": "cb034cd",
+      "summary": "Declare the governed iteration-retry capability."
+    },
+    {
+      "commit": "7faec8b",
+      "summary": "Strip outer Markdown fences and padding around generated files."
+    }
+  ],
+  "stage_c": {
+    "status": "PASS",
+    "control_plane_commit": "534f0861085968d01897641534c359b362fc63df",
+    "runtime_config": {
+      "type": "remote_gpu",
+      "endpoint": "https://192.168.2.2:8765",
+      "model": "qwen2.5-coder:3b",
+      "max_output_tokens": 4096,
+      "timeout_seconds": 120.0,
+      "tls_ca_exists": true,
+      "token_value_recorded": false
+    },
+    "requests": [
+      {
+        "sequence": 1,
+        "client_started_at_utc": "2026-12-02T02:43:04.568205+00:00",
+        "client_wall_ms": 2211,
+        "request_id": "be80d87f-1cd9-47dd-9685-aca7d37a74e5",
+        "job_id": "9daedb4c-9423-4bed-a1e9-90a61b88ecfe",
+        "started_at": "2026-12-02T02:43:04.702307+00:00",
+        "ended_at": "2026-12-02T02:43:06.885506+00:00",
+        "remote_duration_ms": null,
+        "completion_status": "completed",
+        "mock": false,
+        "inference_backend": "ollama",
+        "model": "qwen2.5-coder:3b",
+        "transport": "https",
+        "stream": "sse",
+        "token_usage": {
+          "prompt_tokens": 59,
+          "completion_tokens": 32
+        },
+        "output_limit_tokens": 4096,
+        "response_non_empty": true,
+        "response_chars": 102,
+        "response_sha256": "8651368bcaf5103a8c27a6e9b89071f82999af9c120d5cb0de363cb345ea90d2",
+        "pass": true,
+        "gpu_sample_count_during_request": 2,
+        "gpu_utilization_peak_during_request": 99
+      },
+      {
+        "sequence": 2,
+        "client_started_at_utc": "2026-12-02T02:43:06.779534+00:00",
+        "client_wall_ms": 4226,
+        "request_id": "4a25d14f-4554-486a-97a3-d47967130b76",
+        "job_id": "5c6213e6-7405-4b2b-b899-0177e42bafb4",
+        "started_at": "2026-12-02T02:43:06.905907+00:00",
+        "ended_at": "2026-12-02T02:43:11.096863+00:00",
+        "remote_duration_ms": null,
+        "completion_status": "completed",
+        "mock": false,
+        "inference_backend": "ollama",
+        "model": "qwen2.5-coder:3b",
+        "transport": "https",
+        "stream": "sse",
+        "token_usage": {
+          "prompt_tokens": 51,
+          "completion_tokens": 151
+        },
+        "output_limit_tokens": 4096,
+        "response_non_empty": true,
+        "response_chars": 707,
+        "response_sha256": "dab3f2ca800575b77785fdaaa8ce9e29fb2416987c6a480d264ff235ec065517",
+        "pass": true,
+        "gpu_sample_count_during_request": 4,
+        "gpu_utilization_peak_during_request": 99
+      },
+      {
+        "sequence": 3,
+        "client_started_at_utc": "2026-12-02T02:43:11.005195+00:00",
+        "client_wall_ms": 2102,
+        "request_id": "c071c872-6c71-4f6e-9da2-f584f73ecb43",
+        "job_id": "b9ffc88c-c2e9-4c25-9ca7-d74c4dde09de",
+        "started_at": "2026-12-02T02:43:11.132706+00:00",
+        "ended_at": "2026-12-02T02:43:13.193448+00:00",
+        "remote_duration_ms": null,
+        "completion_status": "completed",
+        "mock": false,
+        "inference_backend": "ollama",
+        "model": "qwen2.5-coder:3b",
+        "transport": "https",
+        "stream": "sse",
+        "token_usage": {
+          "prompt_tokens": 52,
+          "completion_tokens": 74
+        },
+        "output_limit_tokens": 4096,
+        "response_non_empty": true,
+        "response_chars": 303,
+        "response_sha256": "505a1a674555f892a9bd706744a7047e3e8f5e38474195ba366c37e494e45f7d",
+        "pass": true,
+        "gpu_sample_count_during_request": 2,
+        "gpu_utilization_peak_during_request": 99
+      }
+    ],
+    "monitor": {
+      "started_at": "2026-12-02T10:43:03.209989+08:00",
+      "finished_at": "2026-12-02T10:44:56.478270+08:00",
+      "gpu_samples": [
+        {
+          "sampled_at": "2026-12-02T10:43:03.210010+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:43:03.219",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 17,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:43:04.278371+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:43:04.293",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 17,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:43:05.296299+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:43:05.306",
+          "gpu_utilization_percent": 2,
+          "memory_used_mib": 63,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:43:06.308755+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:43:06.317",
+          "gpu_utilization_percent": 99,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:43:07.318790+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:43:07.327",
+          "gpu_utilization_percent": 99,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:43:08.329687+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:43:08.339",
+          "gpu_utilization_percent": 99,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:43:09.369304+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:43:09.377",
+          "gpu_utilization_percent": 99,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:43:10.378855+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:43:10.388",
+          "gpu_utilization_percent": 99,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:43:11.390421+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:43:11.399",
+          "gpu_utilization_percent": 69,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:43:12.401274+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:43:12.409",
+          "gpu_utilization_percent": 99,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:43:13.411350+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:43:13.425",
+          "gpu_utilization_percent": 51,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:43:14.484796+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:43:14.498",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:43:15.501732+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:43:15.516",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:43:16.519794+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:43:16.533",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:43:17.537153+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:43:17.550",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:43:18.553871+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:43:18.568",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:43:19.637413+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:43:19.650",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:43:20.654163+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:43:20.669",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:43:21.673649+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:43:21.688",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:43:22.692434+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:43:22.702",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:43:23.705241+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:43:23.718",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:43:24.790528+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:43:24.805",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:43:25.808501+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:43:25.822",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:43:26.827387+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:43:26.842",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:43:27.845783+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:43:27.860",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:43:28.863974+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:43:28.878",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:43:29.947040+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:43:29.961",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:43:30.965372+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:43:30.978",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:43:31.982047+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:43:31.996",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:43:32.999867+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:43:33.014",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:43:34.017741+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:43:34.032",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:43:35.106346+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:43:35.121",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:43:36.124223+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:43:36.138",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:43:37.141853+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:43:37.157",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:43:38.161519+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:43:38.175",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:43:39.180143+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:43:39.194",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:43:40.264010+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:43:40.278",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:43:41.281935+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:43:41.296",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:43:42.300135+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:43:42.315",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:43:43.318555+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:43:43.333",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:43:44.337258+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:43:44.352",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:43:45.422015+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:43:45.436",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:43:46.439510+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:43:46.454",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:43:47.457792+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:43:47.472",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:43:48.475973+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:43:48.490",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:43:49.493390+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:43:49.506",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:43:50.566149+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:43:50.581",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:43:51.584614+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:43:51.598",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:43:52.602038+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:43:52.616",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:43:53.620090+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:43:53.634",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:43:54.637440+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:43:54.652",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:43:55.717314+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:43:55.731",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:43:56.735339+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:43:56.750",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:43:57.754110+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:43:57.768",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:43:58.772205+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:43:58.787",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:43:59.790966+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:43:59.805",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:44:00.871036+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:44:00.885",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:44:01.889139+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:44:01.902",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:44:02.906038+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:44:02.920",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:44:03.924378+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:44:03.939",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:44:04.943172+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:44:04.957",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:44:06.025927+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:44:06.040",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:44:07.043983+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:44:07.058",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:44:08.061625+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:44:08.076",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:44:09.079728+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:44:09.094",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:44:10.098366+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:44:10.113",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:44:11.169319+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:44:11.182",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:44:12.186218+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:44:12.200",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:44:13.204756+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:44:13.218",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:44:14.222222+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:44:14.236",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:44:15.240046+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:44:15.254",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:44:16.318294+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:44:16.334",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:44:17.338243+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:44:17.353",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:44:18.357114+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:44:18.371",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:44:19.376220+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:44:19.390",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:44:20.393552+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:44:20.408",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:44:21.477290+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:44:21.490",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:44:22.493967+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:44:22.508",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:44:23.511801+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:44:23.525",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:44:24.529388+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:44:24.542",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:44:25.546385+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:44:25.560",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:44:26.629847+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:44:26.644",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:44:27.647892+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:44:27.662",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:44:28.665552+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:44:28.680",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:44:29.684415+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:44:29.698",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:44:30.701776+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:44:30.716",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:44:31.783929+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:44:31.798",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:44:32.803487+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:44:32.818",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:44:33.822751+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:44:33.837",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:44:34.841268+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:44:34.854",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:44:35.857975+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:44:35.872",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:44:36.939556+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:44:36.953",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:44:37.957344+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:44:37.970",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:44:38.973924+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:44:38.988",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:44:39.991859+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:44:40.001",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:44:41.004290+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:44:41.018",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:44:42.086681+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:44:42.101",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:44:43.105094+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:44:43.118",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:44:44.122200+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:44:44.136",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:44:45.139956+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:44:45.154",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:44:46.158947+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:44:46.173",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:44:47.239450+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:44:47.254",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:44:48.257891+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:44:48.273",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:44:49.277704+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:44:49.293",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:44:50.296760+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:44:50.310",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:44:51.314409+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:44:51.330",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:44:52.404493+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:44:52.418",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:44:53.422279+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:44:53.437",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:44:54.440084+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:44:54.454",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        },
+        {
+          "sampled_at": "2026-12-02T10:44:55.458909+08:00",
+          "nvidia_smi_exit": 0,
+          "gpu_timestamp": "2026/12/02 10:44:55.474",
+          "gpu_utilization_percent": 0,
+          "memory_used_mib": 2071,
+          "memory_total_mib": 4094
+        }
+      ],
+      "service_samples": [
+        {
+          "sampled_at": "2026-12-02T10:43:03.210010+08:00",
+          "node": {
+            "exit": 0,
+            "properties": {
+              "NRestarts": "0",
+              "ExecMainStartTimestamp": "Wed 2026-12-02 10:35:23 CST",
+              "ActiveState": "active"
+            },
+            "error": ""
+          },
+          "user_ollama": {
+            "exit": 0,
+            "properties": {
+              "NRestarts": "0",
+              "ActiveState": "inactive"
+            },
+            "error": ""
+          },
+          "system_ollama": {
+            "exit": 0,
+            "properties": {
+              "NRestarts": "0",
+              "ExecMainStartTimestamp": "Wed 2026-12-02 09:22:44 CST",
+              "ActiveState": "active"
+            },
+            "error": ""
+          }
+        },
+        {
+          "sampled_at": "2026-12-02T10:43:08.329687+08:00",
+          "node": {
+            "exit": 0,
+            "properties": {
+              "NRestarts": "0",
+              "ExecMainStartTimestamp": "Wed 2026-12-02 10:35:23 CST",
+              "ActiveState": "active"
+            },
+            "error": ""
+          },
+          "user_ollama": {
+            "exit": 0,
+            "properties": {
+              "NRestarts": "0",
+              "ActiveState": "inactive"
+            },
+            "error": ""
+          },
+          "system_ollama": {
+            "exit": 0,
+            "properties": {
+              "NRestarts": "0",
+              "ExecMainStartTimestamp": "Wed 2026-12-02 09:22:44 CST",
+              "ActiveState": "active"
+            },
+            "error": ""
+          }
+        },
+        {
+          "sampled_at": "2026-12-02T10:43:13.411350+08:00",
+          "node": {
+            "exit": 0,
+            "properties": {
+              "NRestarts": "0",
+              "ExecMainStartTimestamp": "Wed 2026-12-02 10:35:23 CST",
+              "ActiveState": "active"
+            },
+            "error": ""
+          },
+          "user_ollama": {
+            "exit": 0,
+            "properties": {
+              "NRestarts": "0",
+              "ActiveState": "inactive"
+            },
+            "error": ""
+          },
+          "system_ollama": {
+            "exit": 0,
+            "properties": {
+              "NRestarts": "0",
+              "ExecMainStartTimestamp": "Wed 2026-12-02 09:22:44 CST",
+              "ActiveState": "active"
+            },
+            "error": ""
+          }
+        },
+        {
+          "sampled_at": "2026-12-02T10:43:18.553871+08:00",
+          "node": {
+            "exit": 0,
+            "properties": {
+              "NRestarts": "0",
+              "ExecMainStartTimestamp": "Wed 2026-12-02 10:35:23 CST",
+              "ActiveState": "active"
+            },
+            "error": ""
+          },
+          "user_ollama": {
+            "exit": 0,
+            "properties": {
+              "NRestarts": "0",
+              "ActiveState": "inactive"
+            },
+            "error": ""
+          },
+          "system_ollama": {
+            "exit": 0,
+            "properties": {
+              "NRestarts": "0",
+              "ExecMainStartTimestamp": "Wed 2026-12-02 09:22:44 CST",
+              "ActiveState": "active"
+            },
+            "error": ""
+          }
+        },
+        {
+          "sampled_at": "2026-12-02T10:43:23.705241+08:00",
+          "node": {
+            "exit": 0,
+            "properties": {
+              "NRestarts": "0",
+              "ExecMainStartTimestamp": "Wed 2026-12-02 10:35:23 CST",
+              "ActiveState": "active"
+            },
+            "error": ""
+          },
+          "user_ollama": {
+            "exit": 0,
+            "properties": {
+              "NRestarts": "0",
+              "ActiveState": "inactive"
+            },
+            "error": ""
+          },
+          "system_ollama": {
+            "exit": 0,
+            "properties": {
+              "NRestarts": "0",
+              "ExecMainStartTimestamp": "Wed 2026-12-02 09:22:44 CST",
+              "ActiveState": "active"
+            },
+            "error": ""
+          }
+        },
+        {
+          "sampled_at": "2026-12-02T10:43:28.863974+08:00",
+          "node": {
+            "exit": 0,
+            "properties": {
+              "NRestarts": "0",
+              "ExecMainStartTimestamp": "Wed 2026-12-02 10:35:23 CST",
+              "ActiveState": "active"
+            },
+            "error": ""
+          },
+          "user_ollama": {
+            "exit": 0,
+            "properties": {
+              "NRestarts": "0",
+              "ActiveState": "inactive"
+            },
+            "error": ""
+          },
+          "system_ollama": {
+            "exit": 0,
+            "properties": {
+              "NRestarts": "0",
+              "ExecMainStartTimestamp": "Wed 2026-12-02 09:22:44 CST",
+              "ActiveState": "active"
+            },
+            "error": ""
+          }
+        },
+        {
+          "sampled_at": "2026-12-02T10:43:34.017741+08:00",
+          "node": {
+            "exit": 0,
+            "properties": {
+              "NRestarts": "0",
+              "ExecMainStartTimestamp": "Wed 2026-12-02 10:35:23 CST",
+              "ActiveState": "active"
+            },
+            "error": ""
+          },
+          "user_ollama": {
+            "exit": 0,
+            "properties": {
+              "NRestarts": "0",
+              "ActiveState": "inactive"
+            },
+            "error": ""
+          },
+          "system_ollama": {
+            "exit": 0,
+            "properties": {
+              "NRestarts": "0",
+              "ExecMainStartTimestamp": "Wed 2026-12-02 09:22:44 CST",
+              "ActiveState": "active"
+            },
+            "error": ""
+          }
+        },
+        {
+          "sampled_at": "2026-12-02T10:43:39.180143+08:00",
+          "node": {
+            "exit": 0,
+            "properties": {
+              "NRestarts": "0",
+              "ExecMainStartTimestamp": "Wed 2026-12-02 10:35:23 CST",
+              "ActiveState": "active"
+            },
+            "error": ""
+          },
+          "user_ollama": {
+            "exit": 0,
+            "properties": {
+              "NRestarts": "0",
+              "ActiveState": "inactive"
+            },
+            "error": ""
+          },
+          "system_ollama": {
+            "exit": 0,
+            "properties": {
+              "NRestarts": "0",
+              "ExecMainStartTimestamp": "Wed 2026-12-02 09:22:44 CST",
+              "ActiveState": "active"
+            },
+            "error": ""
+          }
+        },
+        {
+          "sampled_at": "2026-12-02T10:43:44.337258+08:00",
+          "node": {
+            "exit": 0,
+            "properties": {
+              "NRestarts": "0",
+              "ExecMainStartTimestamp": "Wed 2026-12-02 10:35:23 CST",
+              "ActiveState": "active"
+            },
+            "error": ""
+          },
+          "user_ollama": {
+            "exit": 0,
+            "properties": {
+              "NRestarts": "0",
+              "ActiveState": "inactive"
+            },
+            "error": ""
+          },
+          "system_ollama": {
+            "exit": 0,
+            "properties": {
+              "NRestarts": "0",
+              "ExecMainStartTimestamp": "Wed 2026-12-02 09:22:44 CST",
+              "ActiveState": "active"
+            },
+            "error": ""
+          }
+        },
+        {
+          "sampled_at": "2026-12-02T10:43:49.493390+08:00",
+          "node": {
+            "exit": 0,
+            "properties": {
+              "NRestarts": "0",
+              "ExecMainStartTimestamp": "Wed 2026-12-02 10:35:23 CST",
+              "ActiveState": "active"
+            },
+            "error": ""
+          },
+          "user_ollama": {
+            "exit": 0,
+            "properties": {
+              "NRestarts": "0",
+              "ActiveState": "inactive"
+            },
+            "error": ""
+          },
+          "system_ollama": {
+            "exit": 0,
+            "properties": {
+              "NRestarts": "0",
+              "ExecMainStartTimestamp": "Wed 2026-12-02 09:22:44 CST",
+              "ActiveState": "active"
+            },
+            "error": ""
+          }
+        },
+        {
+          "sampled_at": "2026-12-02T10:43:54.637440+08:00",
+          "node": {
+            "exit": 0,
+            "properties": {
+              "NRestarts": "0",
+              "ExecMainStartTimestamp": "Wed 2026-12-02 10:35:23 CST",
+              "ActiveState": "active"
+            },
+            "error": ""
+          },
+          "user_ollama": {
+            "exit": 0,
+            "properties": {
+              "NRestarts": "0",
+              "ActiveState": "inactive"
+            },
+            "error": ""
+          },
+          "system_ollama": {
+            "exit": 0,
+            "properties": {
+              "NRestarts": "0",
+              "ExecMainStartTimestamp": "Wed 2026-12-02 09:22:44 CST",
+              "ActiveState": "active"
+            },
+            "error": ""
+          }
+        },
+        {
+          "sampled_at": "2026-12-02T10:43:59.790966+08:00",
+          "node": {
+            "exit": 0,
+            "properties": {
+              "NRestarts": "0",
+              "ExecMainStartTimestamp": "Wed 2026-12-02 10:35:23 CST",
+              "ActiveState": "active"
+            },
+            "error": ""
+          },
+          "user_ollama": {
+            "exit": 0,
+            "properties": {
+              "NRestarts": "0",
+              "ActiveState": "inactive"
+            },
+            "error": ""
+          },
+          "system_ollama": {
+            "exit": 0,
+            "properties": {
+              "NRestarts": "0",
+              "ExecMainStartTimestamp": "Wed 2026-12-02 09:22:44 CST",
+              "ActiveState": "active"
+            },
+            "error": ""
+          }
+        },
+        {
+          "sampled_at": "2026-12-02T10:44:04.943172+08:00",
+          "node": {
+            "exit": 0,
+            "properties": {
+              "NRestarts": "0",
+              "ExecMainStartTimestamp": "Wed 2026-12-02 10:35:23 CST",
+              "ActiveState": "active"
+            },
+            "error": ""
+          },
+          "user_ollama": {
+            "exit": 0,
+            "properties": {
+              "NRestarts": "0",
+              "ActiveState": "inactive"
+            },
+            "error": ""
+          },
+          "system_ollama": {
+            "exit": 0,
+            "properties": {
+              "NRestarts": "0",
+              "ExecMainStartTimestamp": "Wed 2026-12-02 09:22:44 CST",
+              "ActiveState": "active"
+            },
+            "error": ""
+          }
+        },
+        {
+          "sampled_at": "2026-12-02T10:44:10.098366+08:00",
+          "node": {
+            "exit": 0,
+            "properties": {
+              "NRestarts": "0",
+              "ExecMainStartTimestamp": "Wed 2026-12-02 10:35:23 CST",
+              "ActiveState": "active"
+            },
+            "error": ""
+          },
+          "user_ollama": {
+            "exit": 0,
+            "properties": {
+              "NRestarts": "0",
+              "ActiveState": "inactive"
+            },
+            "error": ""
+          },
+          "system_ollama": {
+            "exit": 0,
+            "properties": {
+              "NRestarts": "0",
+              "ExecMainStartTimestamp": "Wed 2026-12-02 09:22:44 CST",
+              "ActiveState": "active"
+            },
+            "error": ""
+          }
+        },
+        {
+          "sampled_at": "2026-12-02T10:44:15.240046+08:00",
+          "node": {
+            "exit": 0,
+            "properties": {
+              "NRestarts": "0",
+              "ExecMainStartTimestamp": "Wed 2026-12-02 10:35:23 CST",
+              "ActiveState": "active"
+            },
+            "error": ""
+          },
+          "user_ollama": {
+            "exit": 0,
+            "properties": {
+              "NRestarts": "0",
+              "ActiveState": "inactive"
+            },
+            "error": ""
+          },
+          "system_ollama": {
+            "exit": 0,
+            "properties": {
+              "NRestarts": "0",
+              "ExecMainStartTimestamp": "Wed 2026-12-02 09:22:44 CST",
+              "ActiveState": "active"
+            },
+            "error": ""
+          }
+        },
+        {
+          "sampled_at": "2026-12-02T10:44:20.393552+08:00",
+          "node": {
+            "exit": 0,
+            "properties": {
+              "NRestarts": "0",
+              "ExecMainStartTimestamp": "Wed 2026-12-02 10:35:23 CST",
+              "ActiveState": "active"
+            },
+            "error": ""
+          },
+          "user_ollama": {
+            "exit": 0,
+            "properties": {
+              "NRestarts": "0",
+              "ActiveState": "inactive"
+            },
+            "error": ""
+          },
+          "system_ollama": {
+            "exit": 0,
+            "properties": {
+              "NRestarts": "0",
+              "ExecMainStartTimestamp": "Wed 2026-12-02 09:22:44 CST",
+              "ActiveState": "active"
+            },
+            "error": ""
+          }
+        },
+        {
+          "sampled_at": "2026-12-02T10:44:25.546385+08:00",
+          "node": {
+            "exit": 0,
+            "properties": {
+              "NRestarts": "0",
+              "ExecMainStartTimestamp": "Wed 2026-12-02 10:35:23 CST",
+              "ActiveState": "active"
+            },
+            "error": ""
+          },
+          "user_ollama": {
+            "exit": 0,
+            "properties": {
+              "NRestarts": "0",
+              "ActiveState": "inactive"
+            },
+            "error": ""
+          },
+          "system_ollama": {
+            "exit": 0,
+            "properties": {
+              "NRestarts": "0",
+              "ExecMainStartTimestamp": "Wed 2026-12-02 09:22:44 CST",
+              "ActiveState": "active"
+            },
+            "error": ""
+          }
+        },
+        {
+          "sampled_at": "2026-12-02T10:44:30.701776+08:00",
+          "node": {
+            "exit": 0,
+            "properties": {
+              "NRestarts": "0",
+              "ExecMainStartTimestamp": "Wed 2026-12-02 10:35:23 CST",
+              "ActiveState": "active"
+            },
+            "error": ""
+          },
+          "user_ollama": {
+            "exit": 0,
+            "properties": {
+              "NRestarts": "0",
+              "ActiveState": "inactive"
+            },
+            "error": ""
+          },
+          "system_ollama": {
+            "exit": 0,
+            "properties": {
+              "NRestarts": "0",
+              "ExecMainStartTimestamp": "Wed 2026-12-02 09:22:44 CST",
+              "ActiveState": "active"
+            },
+            "error": ""
+          }
+        },
+        {
+          "sampled_at": "2026-12-02T10:44:35.857975+08:00",
+          "node": {
+            "exit": 0,
+            "properties": {
+              "NRestarts": "0",
+              "ExecMainStartTimestamp": "Wed 2026-12-02 10:35:23 CST",
+              "ActiveState": "active"
+            },
+            "error": ""
+          },
+          "user_ollama": {
+            "exit": 0,
+            "properties": {
+              "NRestarts": "0",
+              "ActiveState": "inactive"
+            },
+            "error": ""
+          },
+          "system_ollama": {
+            "exit": 0,
+            "properties": {
+              "NRestarts": "0",
+              "ExecMainStartTimestamp": "Wed 2026-12-02 09:22:44 CST",
+              "ActiveState": "active"
+            },
+            "error": ""
+          }
+        },
+        {
+          "sampled_at": "2026-12-02T10:44:41.004290+08:00",
+          "node": {
+            "exit": 0,
+            "properties": {
+              "NRestarts": "0",
+              "ExecMainStartTimestamp": "Wed 2026-12-02 10:35:23 CST",
+              "ActiveState": "active"
+            },
+            "error": ""
+          },
+          "user_ollama": {
+            "exit": 0,
+            "properties": {
+              "NRestarts": "0",
+              "ActiveState": "inactive"
+            },
+            "error": ""
+          },
+          "system_ollama": {
+            "exit": 0,
+            "properties": {
+              "NRestarts": "0",
+              "ExecMainStartTimestamp": "Wed 2026-12-02 09:22:44 CST",
+              "ActiveState": "active"
+            },
+            "error": ""
+          }
+        },
+        {
+          "sampled_at": "2026-12-02T10:44:46.158947+08:00",
+          "node": {
+            "exit": 0,
+            "properties": {
+              "NRestarts": "0",
+              "ExecMainStartTimestamp": "Wed 2026-12-02 10:35:23 CST",
+              "ActiveState": "active"
+            },
+            "error": ""
+          },
+          "user_ollama": {
+            "exit": 0,
+            "properties": {
+              "NRestarts": "0",
+              "ActiveState": "inactive"
+            },
+            "error": ""
+          },
+          "system_ollama": {
+            "exit": 0,
+            "properties": {
+              "NRestarts": "0",
+              "ExecMainStartTimestamp": "Wed 2026-12-02 09:22:44 CST",
+              "ActiveState": "active"
+            },
+            "error": ""
+          }
+        },
+        {
+          "sampled_at": "2026-12-02T10:44:51.314409+08:00",
+          "node": {
+            "exit": 0,
+            "properties": {
+              "NRestarts": "0",
+              "ExecMainStartTimestamp": "Wed 2026-12-02 10:35:23 CST",
+              "ActiveState": "active"
+            },
+            "error": ""
+          },
+          "user_ollama": {
+            "exit": 0,
+            "properties": {
+              "NRestarts": "0",
+              "ActiveState": "inactive"
+            },
+            "error": ""
+          },
+          "system_ollama": {
+            "exit": 0,
+            "properties": {
+              "NRestarts": "0",
+              "ExecMainStartTimestamp": "Wed 2026-12-02 09:22:44 CST",
+              "ActiveState": "active"
+            },
+            "error": ""
+          }
+        }
+      ],
+      "ollama_ps_samples": [
+        {
+          "sampled_at": "2026-12-02T10:43:03.210010+08:00",
+          "exit": 0,
+          "model_present": false,
+          "gpu_resident": false,
+          "model_rows": [],
+          "error": null
+        },
+        {
+          "sampled_at": "2026-12-02T10:43:08.329687+08:00",
+          "exit": 0,
+          "model_present": true,
+          "gpu_resident": true,
+          "model_rows": [
+            "qwen2.5-coder:3b    f72c60cabf62    2.1 GB    100% GPU     2048       llamacpp    4 minutes from now"
+          ],
+          "error": null
+        },
+        {
+          "sampled_at": "2026-12-02T10:43:13.411350+08:00",
+          "exit": 0,
+          "model_present": true,
+          "gpu_resident": true,
+          "model_rows": [
+            "qwen2.5-coder:3b    f72c60cabf62    2.1 GB    100% GPU     2048       llamacpp    4 minutes from now"
+          ],
+          "error": null
+        },
+        {
+          "sampled_at": "2026-12-02T10:43:18.553871+08:00",
+          "exit": 0,
+          "model_present": true,
+          "gpu_resident": true,
+          "model_rows": [
+            "qwen2.5-coder:3b    f72c60cabf62    2.1 GB    100% GPU     2048       llamacpp    4 minutes from now"
+          ],
+          "error": null
+        },
+        {
+          "sampled_at": "2026-12-02T10:43:23.705241+08:00",
+          "exit": 0,
+          "model_present": true,
+          "gpu_resident": true,
+          "model_rows": [
+            "qwen2.5-coder:3b    f72c60cabf62    2.1 GB    100% GPU     2048       llamacpp    4 minutes from now"
+          ],
+          "error": null
+        },
+        {
+          "sampled_at": "2026-12-02T10:43:28.863974+08:00",
+          "exit": 0,
+          "model_present": true,
+          "gpu_resident": true,
+          "model_rows": [
+            "qwen2.5-coder:3b    f72c60cabf62    2.1 GB    100% GPU     2048       llamacpp    4 minutes from now"
+          ],
+          "error": null
+        },
+        {
+          "sampled_at": "2026-12-02T10:43:34.017741+08:00",
+          "exit": 0,
+          "model_present": true,
+          "gpu_resident": true,
+          "model_rows": [
+            "qwen2.5-coder:3b    f72c60cabf62    2.1 GB    100% GPU     2048       llamacpp    4 minutes from now"
+          ],
+          "error": null
+        },
+        {
+          "sampled_at": "2026-12-02T10:43:39.180143+08:00",
+          "exit": 0,
+          "model_present": true,
+          "gpu_resident": true,
+          "model_rows": [
+            "qwen2.5-coder:3b    f72c60cabf62    2.1 GB    100% GPU     2048       llamacpp    4 minutes from now"
+          ],
+          "error": null
+        },
+        {
+          "sampled_at": "2026-12-02T10:43:44.337258+08:00",
+          "exit": 0,
+          "model_present": true,
+          "gpu_resident": true,
+          "model_rows": [
+            "qwen2.5-coder:3b    f72c60cabf62    2.1 GB    100% GPU     2048       llamacpp    4 minutes from now"
+          ],
+          "error": null
+        },
+        {
+          "sampled_at": "2026-12-02T10:43:49.493390+08:00",
+          "exit": 0,
+          "model_present": true,
+          "gpu_resident": true,
+          "model_rows": [
+            "qwen2.5-coder:3b    f72c60cabf62    2.1 GB    100% GPU     2048       llamacpp    4 minutes from now"
+          ],
+          "error": null
+        },
+        {
+          "sampled_at": "2026-12-02T10:43:54.637440+08:00",
+          "exit": 0,
+          "model_present": true,
+          "gpu_resident": true,
+          "model_rows": [
+            "qwen2.5-coder:3b    f72c60cabf62    2.1 GB    100% GPU     2048       llamacpp    4 minutes from now"
+          ],
+          "error": null
+        },
+        {
+          "sampled_at": "2026-12-02T10:43:59.790966+08:00",
+          "exit": 0,
+          "model_present": true,
+          "gpu_resident": true,
+          "model_rows": [
+            "qwen2.5-coder:3b    f72c60cabf62    2.1 GB    100% GPU     2048       llamacpp    4 minutes from now"
+          ],
+          "error": null
+        },
+        {
+          "sampled_at": "2026-12-02T10:44:04.943172+08:00",
+          "exit": 0,
+          "model_present": true,
+          "gpu_resident": true,
+          "model_rows": [
+            "qwen2.5-coder:3b    f72c60cabf62    2.1 GB    100% GPU     2048       llamacpp    4 minutes from now"
+          ],
+          "error": null
+        },
+        {
+          "sampled_at": "2026-12-02T10:44:10.098366+08:00",
+          "exit": 0,
+          "model_present": true,
+          "gpu_resident": true,
+          "model_rows": [
+            "qwen2.5-coder:3b    f72c60cabf62    2.1 GB    100% GPU     2048       llamacpp    4 minutes from now"
+          ],
+          "error": null
+        },
+        {
+          "sampled_at": "2026-12-02T10:44:15.240046+08:00",
+          "exit": 0,
+          "model_present": true,
+          "gpu_resident": true,
+          "model_rows": [
+            "qwen2.5-coder:3b    f72c60cabf62    2.1 GB    100% GPU     2048       llamacpp    3 minutes from now"
+          ],
+          "error": null
+        },
+        {
+          "sampled_at": "2026-12-02T10:44:20.393552+08:00",
+          "exit": 0,
+          "model_present": true,
+          "gpu_resident": true,
+          "model_rows": [
+            "qwen2.5-coder:3b    f72c60cabf62    2.1 GB    100% GPU     2048       llamacpp    3 minutes from now"
+          ],
+          "error": null
+        },
+        {
+          "sampled_at": "2026-12-02T10:44:25.546385+08:00",
+          "exit": 0,
+          "model_present": true,
+          "gpu_resident": true,
+          "model_rows": [
+            "qwen2.5-coder:3b    f72c60cabf62    2.1 GB    100% GPU     2048       llamacpp    3 minutes from now"
+          ],
+          "error": null
+        },
+        {
+          "sampled_at": "2026-12-02T10:44:30.701776+08:00",
+          "exit": 0,
+          "model_present": true,
+          "gpu_resident": true,
+          "model_rows": [
+            "qwen2.5-coder:3b    f72c60cabf62    2.1 GB    100% GPU     2048       llamacpp    3 minutes from now"
+          ],
+          "error": null
+        },
+        {
+          "sampled_at": "2026-12-02T10:44:35.857975+08:00",
+          "exit": 0,
+          "model_present": true,
+          "gpu_resident": true,
+          "model_rows": [
+            "qwen2.5-coder:3b    f72c60cabf62    2.1 GB    100% GPU     2048       llamacpp    3 minutes from now"
+          ],
+          "error": null
+        },
+        {
+          "sampled_at": "2026-12-02T10:44:41.004290+08:00",
+          "exit": 0,
+          "model_present": true,
+          "gpu_resident": true,
+          "model_rows": [
+            "qwen2.5-coder:3b    f72c60cabf62    2.1 GB    100% GPU     2048       llamacpp    3 minutes from now"
+          ],
+          "error": null
+        },
+        {
+          "sampled_at": "2026-12-02T10:44:46.158947+08:00",
+          "exit": 0,
+          "model_present": true,
+          "gpu_resident": true,
+          "model_rows": [
+            "qwen2.5-coder:3b    f72c60cabf62    2.1 GB    100% GPU     2048       llamacpp    3 minutes from now"
+          ],
+          "error": null
+        },
+        {
+          "sampled_at": "2026-12-02T10:44:51.314409+08:00",
+          "exit": 0,
+          "model_present": true,
+          "gpu_resident": true,
+          "model_rows": [
+            "qwen2.5-coder:3b    f72c60cabf62    2.1 GB    100% GPU     2048       llamacpp    3 minutes from now"
+          ],
+          "error": null
+        }
+      ],
+      "summary": {
+        "monitor_exit": 0,
+        "monitor_started_at": "2026-12-02T10:43:03.209989+08:00",
+        "monitor_finished_at": "2026-12-02T10:44:56.478270+08:00",
+        "gpu_sample_count": 110,
+        "gpu_max_utilization_percent": 99,
+        "gpu_memory_peak_mib": 2071,
+        "node_active_states": [
+          "active"
+        ],
+        "node_restart_counts": [
+          "0"
+        ],
+        "system_ollama_active_states": [
+          "active"
+        ],
+        "system_ollama_restart_counts": [
+          "0"
+        ],
+        "user_ollama_states": [
+          "inactive"
+        ],
+        "request_count": 3,
+        "all_requests_pass": true,
+        "all_requests_gpu_correlated": true,
+        "errors": []
+      }
+    }
+  },
+  "agent_e2e": {
+    "task_id": "p3-real-a400-09-fibonacci-e2e-retry-6",
+    "run_id": "000ada4c0b8845f3a825a451f73f4646",
+    "branch": "p3-real-a400-09-agent",
+    "started_at": "2026-12-02T05:39:29.850123+00:00",
+    "ended_at": "2026-12-02T05:39:40.894378+00:00",
+    "initial_commit": "013f412d1785e31cb5b2ace2d16481065460a778",
+    "final_commit": "74f490848fdb697208745c9f0125a55463726c15",
+    "commit_created": true,
+    "changed_files": [
+      "hello_remote_gpu.py",
+      "tests/test_hello_remote_gpu.py"
+    ],
+    "test_command": [
+      "/home/debian/DevRelay-X/.venv/bin/python",
+      "-m",
+      "pytest",
+      "-q"
+    ],
+    "test_exit_code": 0,
+    "test_output": ".                                                                        [100%]\n1 passed in 0.00s\n\n",
+    "test_duration_seconds": 0.14085789769887924,
+    "gate_decision": "pass",
+    "gate_results": [
+      {
+        "id": "G0_ENVIRONMENT",
+        "status": "pass",
+        "reason": "required evidence verified"
+      },
+      {
+        "id": "G1_WORKSPACE",
+        "status": "pass",
+        "reason": "required evidence verified"
+      },
+      {
+        "id": "G2_TASK",
+        "status": "pass",
+        "reason": "required evidence verified"
+      },
+      {
+        "id": "G3_EXECUTION",
+        "status": "pass",
+        "reason": "required evidence verified"
+      },
+      {
+        "id": "G4_TEST",
+        "status": "pass",
+        "reason": "required evidence verified"
+      },
+      {
+        "id": "G5_GIT",
+        "status": "pass",
+        "reason": "required evidence verified"
+      },
+      {
+        "id": "G6_EVIDENCE",
+        "status": "pass",
+        "reason": "required evidence verified"
+      }
+    ],
+    "runtime_metadata": {
+      "runtime_type": "remote_gpu",
+      "node_id": "Node-002",
+      "model": "qwen2.5-coder:3b",
+      "request_id": "11e9f00d-dc0d-49a3-9730-9f6d9cd43e18",
+      "job_id": "2c681a4e-4e2c-490b-9315-c7038e7135f4",
+      "transport": "https",
+      "stream": "sse",
+      "mock": false,
+      "inference_backend": "ollama",
+      "started_at": "2026-12-02T05:39:35.239559+00:00",
+      "ended_at": "2026-12-02T05:39:40.754786+00:00",
+      "completion_status": "completed",
+      "token_usage": {
+        "prompt_tokens": 1010,
+        "completion_tokens": 189
+      },
+      "duration_ms": null
+    },
+    "runtime_attempt_count": 2,
+    "runtime_attempt_statuses": [
+      "completed",
+      "completed"
+    ],
+    "gpu_samples": [
+      {
+        "sampled_at": "2026-12-02T13:39:28.525+08:00",
+        "nvidia_smi_exit": 0,
+        "gpu_timestamp": "2026/12/02 13:39:28.814",
+        "gpu_utilization_percent": 0,
+        "memory_used_mib": 17,
+        "qwen25_coder_3b_100_percent_gpu": false,
+        "error_present": false
+      },
+      {
+        "sampled_at": "2026-12-02T13:39:29.742+08:00",
+        "nvidia_smi_exit": 0,
+        "gpu_timestamp": "2026/12/02 13:39:30.105",
+        "gpu_utilization_percent": 0,
+        "memory_used_mib": 17,
+        "qwen25_coder_3b_100_percent_gpu": false,
+        "error_present": false
+      },
+      {
+        "sampled_at": "2026-12-02T13:39:31.023+08:00",
+        "nvidia_smi_exit": 0,
+        "gpu_timestamp": "2026/12/02 13:39:31.241",
+        "gpu_utilization_percent": 95,
+        "memory_used_mib": 2065,
+        "qwen25_coder_3b_100_percent_gpu": false,
+        "error_present": false
+      },
+      {
+        "sampled_at": "2026-12-02T13:39:32.160+08:00",
+        "nvidia_smi_exit": 0,
+        "gpu_timestamp": "2026/12/02 13:39:32.388",
+        "gpu_utilization_percent": 99,
+        "memory_used_mib": 2077,
+        "qwen25_coder_3b_100_percent_gpu": true,
+        "error_present": false
+      },
+      {
+        "sampled_at": "2026-12-02T13:39:33.305+08:00",
+        "nvidia_smi_exit": 0,
+        "gpu_timestamp": "2026/12/02 13:39:33.541",
+        "gpu_utilization_percent": 99,
+        "memory_used_mib": 2077,
+        "qwen25_coder_3b_100_percent_gpu": true,
+        "error_present": false
+      },
+      {
+        "sampled_at": "2026-12-02T13:39:34.460+08:00",
+        "nvidia_smi_exit": 0,
+        "gpu_timestamp": "2026/12/02 13:39:34.677",
+        "gpu_utilization_percent": 99,
+        "memory_used_mib": 2077,
+        "qwen25_coder_3b_100_percent_gpu": true,
+        "error_present": false
+      },
+      {
+        "sampled_at": "2026-12-02T13:39:35.596+08:00",
+        "nvidia_smi_exit": 0,
+        "gpu_timestamp": "2026/12/02 13:39:35.831",
+        "gpu_utilization_percent": 98,
+        "memory_used_mib": 2077,
+        "qwen25_coder_3b_100_percent_gpu": true,
+        "error_present": false
+      },
+      {
+        "sampled_at": "2026-12-02T13:39:36.748+08:00",
+        "nvidia_smi_exit": 0,
+        "gpu_timestamp": "2026/12/02 13:39:36.982",
+        "gpu_utilization_percent": 99,
+        "memory_used_mib": 2077,
+        "qwen25_coder_3b_100_percent_gpu": true,
+        "error_present": false
+      },
+      {
+        "sampled_at": "2026-12-02T13:39:37.901+08:00",
+        "nvidia_smi_exit": 0,
+        "gpu_timestamp": "2026/12/02 13:39:38.143",
+        "gpu_utilization_percent": 99,
+        "memory_used_mib": 2077,
+        "qwen25_coder_3b_100_percent_gpu": true,
+        "error_present": false
+      },
+      {
+        "sampled_at": "2026-12-02T13:39:39.062+08:00",
+        "nvidia_smi_exit": 0,
+        "gpu_timestamp": "2026/12/02 13:39:39.299",
+        "gpu_utilization_percent": 99,
+        "memory_used_mib": 2077,
+        "qwen25_coder_3b_100_percent_gpu": true,
+        "error_present": false
+      },
+      {
+        "sampled_at": "2026-12-02T13:39:40.216+08:00",
+        "nvidia_smi_exit": 0,
+        "gpu_timestamp": "2026/12/02 13:39:40.435",
+        "gpu_utilization_percent": 99,
+        "memory_used_mib": 2077,
+        "qwen25_coder_3b_100_percent_gpu": true,
+        "error_present": false
+      }
+    ],
+    "service_state_before_exit": 0,
+    "service_state_after_exit": 0
+  },
+  "agent_run_lifecycle_check": {
+    "window_local": "2026-12-02 13:39:25 to 13:39:45 +08:00",
+    "node_user_unit": "active",
+    "node_user_unit_restarts": 0,
+    "system_ollama": "active",
+    "system_ollama_restarts": 0,
+    "duplicate_user_ollama": "inactive",
+    "duplicate_user_ollama_restarts": 0,
+    "lifecycle_events": {
+      "node_user_unit": [],
+      "system_ollama": [],
+      "user_ollama": []
+    }
+  },
+  "preserved_failed_agent_runs": [
+    {
+      "run_id": "09320ce310bc48808bcddb8cf444ea56",
+      "task_id": "p3-real-a400-09-fibonacci-e2e",
+      "stage": "G4_TEST",
+      "test_exit_code": 5,
+      "outcome": "pytest exited 5; no tests were collected.",
+      "source_evidence_file": "p3-real-a400-09-agent-e2e.json"
+    },
+    {
+      "run_id": "fe734b9f277447c3a90bad07d390d0ac",
+      "task_id": "p3-real-a400-09-fibonacci-e2e-retry-2",
+      "stage": "G4_TEST",
+      "test_exit_code": 2,
+      "outcome": "pytest exited 2; generated Python had a syntax/test collection failure.",
+      "source_evidence_file": "p3-real-a400-09-agent-e2e-retry2-attempt-2.json"
+    },
+    {
+      "run_id": "3803f6f67a8c47cb8402825ab2403644",
+      "task_id": "p3-real-a400-09-fibonacci-e2e-retry-3",
+      "stage": "G3_EXECUTION",
+      "test_exit_code": null,
+      "outcome": "runtime did not produce applicable file content or diff: unterminated ===FILE:...=== block",
+      "source_evidence_file": "p3-real-a400-09-agent-e2e-retry3.json"
+    },
+    {
+      "run_id": "af445588fc35400989990ea332641358",
+      "task_id": "p3-real-a400-09-fibonacci-e2e-retry-4",
+      "stage": "G4_TEST",
+      "test_exit_code": 5,
+      "outcome": "policy denied action 'iteration.retry': required capability 'iteration-retry' is unavailable",
+      "source_evidence_file": "p3-real-a400-09-agent-e2e-retry4.json"
+    },
+    {
+      "run_id": "65ae0c453a724fbd9a1716f4da6a0a87",
+      "task_id": "p3-real-a400-09-fibonacci-e2e-retry-5",
+      "stage": "G4_TEST",
+      "test_exit_code": 2,
+      "outcome": "pytest exited 2; generated Python had a syntax/test collection failure.",
+      "source_evidence_file": "p3-real-a400-09-agent-e2e-retry5.json"
+    }
+  ]
+}
