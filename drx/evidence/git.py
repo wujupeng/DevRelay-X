@@ -49,7 +49,7 @@ class GitEvidenceCollector:
         self._run("clean", "-fd")
 
     def write_files(self, output: str) -> list[str]:
-        """Parse ===FILE:...=== and ===INSERT:...=== blocks; write/insert files."""
+        """Parse file blocks, stripping complete outer fences from new files."""
         self._run("config", "core.autocrlf", "false")
         output = output.replace("\r\n", "\n").replace("\r", "\n")
         lines = output.splitlines()
@@ -59,26 +59,36 @@ class GitEvidenceCollector:
         while i < len(lines):
             line = lines[i]
             if line.startswith("===FILE:") and line.rstrip().endswith("==="):
-                path = line[len("===FILE:"):].rstrip()[:-3].strip()
+                file_marker_path = line[len("===FILE:"):].rstrip()[:-3].strip()
                 i += 1
                 content_lines: list[str] = []
                 while i < len(lines) and lines[i].strip() != "===ENDFILE===":
                     content_lines.append(lines[i])
                     i += 1
-                files.append((path, "\n".join(content_lines) + "\n"))
+                if i == len(lines):
+                    raise ValueError("unterminated ===FILE:...=== block")
+                if (
+                    len(content_lines) >= 2
+                    and content_lines[0].strip().startswith("```")
+                    and content_lines[-1].strip() == "```"
+                ):
+                    content_lines = content_lines[1:-1]
+                files.append((file_marker_path, "\n".join(content_lines) + "\n"))
                 i += 1
             elif line.startswith("===INSERT:") and line.rstrip().endswith("==="):
-                path = line[len("===INSERT:"):].rstrip()[:-3].strip()
+                insert_marker_path = line[len("===INSERT:"):].rstrip()[:-3].strip()
                 i += 1
                 after_marker = ""
-                content_lines: list[str] = []
+                insert_lines: list[str] = []
                 if i < len(lines) and lines[i].startswith("AFTER:"):
                     after_marker = lines[i][len("AFTER:"):].strip()
                     i += 1
                 while i < len(lines) and lines[i].strip() != "===ENDINSERT===":
-                    content_lines.append(lines[i])
+                    insert_lines.append(lines[i])
                     i += 1
-                inserts.append((path, after_marker, "\n".join(content_lines) + "\n"))
+                inserts.append(
+                    (insert_marker_path, after_marker, "\n".join(insert_lines) + "\n")
+                )
                 i += 1
             else:
                 i += 1
@@ -87,16 +97,16 @@ class GitEvidenceCollector:
         written: list[str] = []
         for raw_path, content in files:
             self._validate_path(raw_path)
-            path = self.repository / raw_path
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(content.encode("utf-8"))
+            file_path = self.repository / raw_path
+            file_path.parent.mkdir(parents=True, exist_ok=True)
+            file_path.write_bytes(content.encode("utf-8"))
             written.append(raw_path)
         for raw_path, after_marker, content in inserts:
             self._validate_path(raw_path)
-            path = self.repository / raw_path
-            if not path.is_file():
+            insert_path = self.repository / raw_path
+            if not insert_path.is_file():
                 raise ValueError(f"cannot insert into non-existent file: {raw_path}")
-            existing = path.read_text(encoding="utf-8")
+            existing = insert_path.read_text(encoding="utf-8")
             existing_lines = existing.splitlines(keepends=True)
             insert_idx = len(existing_lines)
             if after_marker:
@@ -104,8 +114,12 @@ class GitEvidenceCollector:
                     if after_marker in el:
                         insert_idx = idx + 1
                         break
-            new_content = "".join(existing_lines[:insert_idx]) + content + "".join(existing_lines[insert_idx:])
-            path.write_bytes(new_content.encode("utf-8"))
+            new_content = (
+                "".join(existing_lines[:insert_idx])
+                + content
+                + "".join(existing_lines[insert_idx:])
+            )
+            insert_path.write_bytes(new_content.encode("utf-8"))
             written.append(raw_path)
         return written
 

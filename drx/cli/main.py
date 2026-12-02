@@ -535,6 +535,7 @@ def agent_run(
             allow_control_repository=config.workspace.allow_control_repository,
         ),
         allow_local_commit=config.security.allow_local_commit,
+        iteration_config=config.iteration,
         test_config=config.test,
         policy_engine=PolicyEngine(
             allowed_actions=PolicyEngine.REGISTERED_ACTIONS
