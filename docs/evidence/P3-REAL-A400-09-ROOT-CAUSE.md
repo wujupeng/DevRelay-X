@@ -57,6 +57,7 @@ The previous P3-07A loopback-isolation evidence was accepted as directed and was
 - GPU evidence overlapped the request: utilization reached 95–99%, memory 2065–2077 MiB, and `ollama ps` reported the model at `100% GPU`.
 - The isolated workspace generated `hello_remote_gpu.py` and `tests/test_hello_remote_gpu.py`. Command: `/home/debian/DevRelay-X/.venv/bin/python -m pytest -q`; result: **1 passed**.
 - G0 through G6 all passed. The task created local workspace commit `74f490848fdb697208745c9f0125a55463726c15`; this task-workspace commit was not pushed.
+- `drx run show 000ada4c0b8845f3a825a451f73f4646`, executed from `/home/debian/DevRelay-X-worktrees/p3-real-a400`, returned the persisted run with status `completed`.
 - During 13:39:25–13:39:45, the Node user unit and system Ollama were active with zero restarts; the duplicate user Ollama was inactive. No lifecycle events were present in that interval.
 
 ## 6. Preserved failures

@@ -1931,6 +1931,11 @@
   "agent_e2e": {
     "task_id": "p3-real-a400-09-fibonacci-e2e-retry-6",
     "run_id": "000ada4c0b8845f3a825a451f73f4646",
+    "persisted_run_lookup": {
+      "cwd": "/home/debian/DevRelay-X-worktrees/p3-real-a400",
+      "command": "/home/debian/DevRelay-X/.venv/bin/drx run show 000ada4c0b8845f3a825a451f73f4646",
+      "status": "completed"
+    },
     "branch": "p3-real-a400-09-agent",
     "started_at": "2026-12-02T05:39:29.850123+00:00",
     "ended_at": "2026-12-02T05:39:40.894378+00:00",
