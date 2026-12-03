@@ -79,6 +79,10 @@ class CodingActionError(ValueError):
     """A model action was malformed, unsafe, or could not be verified."""
 
 
+class CodingActionSyntaxError(CodingActionError):
+    """The model response is not syntactically valid JSON."""
+
+
 @dataclass(frozen=True, slots=True)
 class CodingAction:
     tool: str
@@ -159,7 +163,9 @@ when the requested code changes are finished. Do not include Markdown fences."""
         try:
             payload = json.loads(output)
         except json.JSONDecodeError as error:
-            raise CodingActionError("model response was not strict JSON") from error
+            raise CodingActionSyntaxError(
+                "model response was not strict JSON"
+            ) from error
         if not isinstance(payload, dict) or set(payload) != {
             "actions",
             "complete",

@@ -16,6 +16,7 @@ from drx.agent.capabilities import AgentCapabilities, AgentCapability
 from drx.agent.coding_actions import (
     CodingActionError,
     CodingActionProtocol,
+    CodingActionSyntaxError,
 )
 from drx.agent.config import IterationConfig, TestConfig
 from drx.agent.feedback import FailureFeedbackBuilder
@@ -1168,6 +1169,7 @@ class LocalCodingAgent:
             raise RuntimeError("structured coding actions are not enabled")
         current_prompt = prompt
         action_count = 0
+        format_repair_used = False
         action_evidence = runtime_metadata.setdefault("coding_actions", [])
         if not isinstance(action_evidence, list):
             raise RuntimeError("coding-action evidence storage is invalid")
@@ -1211,6 +1213,77 @@ class LocalCodingAgent:
             ).hexdigest()
             try:
                 plan = protocol.parse(output)
+            except CodingActionSyntaxError as first_error:
+                # Permit at most one syntax-only repair across the entire run.
+                if format_repair_used:
+                    runtime_metadata["coding_action_error_classification"] = (
+                        type(first_error).__name__
+                    )
+                    runtime_metadata["coding_action_error_message"] = (
+                        redact_secrets(str(first_error))[:500]
+                    )
+                    raise
+
+                format_repair_used = True
+                runtime_metadata["coding_action_format_repair_count"] = 1
+                runtime_metadata["coding_action_format_repair_trigger"] = (
+                    type(first_error).__name__
+                )
+
+                self._transition_run(
+                    session,
+                    agent_run,
+                    run_record,
+                    AgentRunState.MODEL_THINKING,
+                )
+                self._authorize("runtime.generate", "G3_EXECUTION", checks)
+                runtime_metadata["completion_status"] = "running"
+                runtime_metadata["coding_action_stage"] = "format_repair"
+
+                repair_prompt = (
+                    current_prompt
+                    + "\n\nFORMAT REPAIR REQUIRED: Your previous response "
+                    "was not valid JSON. Return exactly one JSON object matching "
+                    "the required coding-action schema. Do not use Markdown "
+                    "fences, comments, or explanatory text. Do not perform or "
+                    "claim any action that has not been executed. This is the "
+                    "single permitted format-repair attempt."
+                )
+                output = self._generate_with_failover(
+                    repair_prompt,
+                    runtime_context,
+                )
+                runtime_metadata["completion_status"] = "completed"
+                self._check_cancelled("G3_EXECUTION")
+                self._sync_runtime_metadata(
+                    runtime_context,
+                    agent_run,
+                    run_record,
+                    runtime_metadata,
+                )
+                self._transition_run(
+                    session,
+                    agent_run,
+                    run_record,
+                    AgentRunState.APPLYING_PATCH,
+                )
+
+                runtime_metadata["coding_action_stage"] = "parse"
+                runtime_metadata["coding_action_response_length"] = len(output)
+                runtime_metadata["coding_action_response_sha256"] = hashlib.sha256(
+                    output.encode("utf-8")
+                ).hexdigest()
+
+                try:
+                    plan = protocol.parse(output)
+                except CodingActionError as retry_error:
+                    runtime_metadata["coding_action_error_classification"] = (
+                        type(retry_error).__name__
+                    )
+                    runtime_metadata["coding_action_error_message"] = redact_secrets(
+                        str(retry_error)
+                    )[:500]
+                    raise
             except CodingActionError as error:
                 runtime_metadata["coding_action_error_classification"] = (
                     type(error).__name__

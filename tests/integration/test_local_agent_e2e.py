@@ -853,7 +853,8 @@ def test_invalid_coding_action_json_preserves_runtime_success_metadata(
     _create_task(database_session, repository)
 
     invalid_response = "not-json"
-    runtime = CodingFixtureRuntime([invalid_response])
+    retry_response = "still-not-json"
+    runtime = CodingFixtureRuntime([invalid_response, retry_response])
     scheduler = RuntimeScheduler([runtime])
     agent = LocalCodingAgent(
         agent_id="fixture-coding-agent",
@@ -880,18 +881,146 @@ def test_invalid_coding_action_json_preserves_runtime_success_metadata(
     assert result.gate_decision == "blocked"
     assert metadata["completion_status"] == "completed"
     assert metadata["coding_action_stage"] == "parse"
-    assert metadata["coding_action_response_length"] == len(invalid_response)
+    assert metadata["coding_action_format_repair_count"] == 1
+    assert metadata["coding_action_format_repair_trigger"] == (
+        "CodingActionSyntaxError"
+    )
+    assert metadata["coding_action_response_length"] == len(retry_response)
     assert metadata["coding_action_response_sha256"] == hashlib.sha256(
-        invalid_response.encode("utf-8")
+        retry_response.encode("utf-8")
     ).hexdigest()
-    assert metadata["coding_action_error_classification"] == "CodingActionError"
+    assert metadata["coding_action_error_classification"] == (
+        "CodingActionSyntaxError"
+    )
     assert metadata["agent_execution_status"] == "failed"
-    assert metadata["agent_error_classification"] == "CodingActionError"
+    assert metadata["agent_error_classification"] == "CodingActionSyntaxError"
     assert metadata["agent_error_stage"] == "parse"
+    assert len(runtime.prompts) == 2
+    assert "FORMAT REPAIR REQUIRED" in runtime.prompts[1]
     assert "strict JSON" in metadata["coding_action_error_message"]
     assert invalid_response not in json.dumps(result.evidence)
     assert database_session.get(TaskRecord, "calculator-task").status == "blocked"
 
+
+
+def test_coding_action_json_format_repair_succeeds(
+    tmp_path: Path, database_session: Session
+) -> None:
+    repository = tmp_path / "calculator"
+    shutil.copytree(Path(__file__).parents[1] / "fixtures" / "calculator", repository)
+    _make_git_repository(repository)
+    _create_task(database_session, repository)
+
+    invalid_response = "not-json"
+    valid_response = json.dumps(
+        {
+            "actions": [
+                {
+                    "tool": "read_file",
+                    "arguments": {"path": "calculator.py"},
+                }
+            ],
+            "complete": True,
+            "summary": "Read calculator source and finish",
+        }
+    )
+
+    runtime = CodingFixtureRuntime([invalid_response, valid_response])
+    scheduler = RuntimeScheduler([runtime])
+    agent = LocalCodingAgent(
+        agent_id="fixture-coding-agent",
+        name="Fixture Coding Agent",
+        runtime=scheduler,
+        workspace_manager=WorkspaceManager(
+            tmp_path / "workspaces",
+            control_repository=tmp_path / "control",
+        ),
+        test_config=TestConfig(framework="pytest"),
+        iteration_config=IterationConfig(enabled=True, max_iterations=2),
+        policy_engine=_allow_high_risk_actions(),
+        runtime_requirements=RuntimeRequirements(
+            model=runtime.model_id,
+            allow_mock=True,
+        ),
+        structured_actions=True,
+    )
+
+    result = agent.execute(database_session, "calculator-task")
+    metadata = result.evidence["runtime_metadata"]
+
+    assert metadata["completion_status"] == "completed"
+    assert metadata["coding_action_stage"] == "completed"
+    assert metadata["coding_action_format_repair_count"] == 1
+    assert metadata["coding_action_format_repair_trigger"] == (
+        "CodingActionSyntaxError"
+    )
+    assert len(runtime.prompts) == 2
+    assert "FORMAT REPAIR REQUIRED" in runtime.prompts[1]
+
+    actions = metadata["coding_actions"]
+    assert len(actions) == 1
+    assert actions[0]["tool"] == "read_file"
+    assert actions[0]["path"] == "calculator.py"
+    assert actions[0]["status"] == "applied"
+
+    # A read-only coding action cannot satisfy the mutation/commit gates.
+    # The Gate Engine evaluates the incomplete delivery as fail, not blocked.
+    assert result.gate_decision == "fail"
+
+
+def test_coding_action_schema_error_does_not_trigger_format_repair(
+    tmp_path: Path, database_session: Session
+) -> None:
+    repository = tmp_path / "calculator"
+    shutil.copytree(Path(__file__).parents[1] / "fixtures" / "calculator", repository)
+    _make_git_repository(repository)
+    _create_task(database_session, repository)
+
+    invalid_schema_response = json.dumps(
+        {
+            "actions": "not-a-list",
+            "complete": True,
+            "summary": "Invalid coding-action schema",
+        }
+    )
+
+    runtime = CodingFixtureRuntime([invalid_schema_response])
+    scheduler = RuntimeScheduler([runtime])
+    agent = LocalCodingAgent(
+        agent_id="fixture-coding-agent",
+        name="Fixture Coding Agent",
+        runtime=scheduler,
+        workspace_manager=WorkspaceManager(
+            tmp_path / "workspaces",
+            control_repository=tmp_path / "control",
+        ),
+        test_config=TestConfig(framework="pytest"),
+        iteration_config=IterationConfig(enabled=True, max_iterations=2),
+        policy_engine=_allow_high_risk_actions(),
+        runtime_requirements=RuntimeRequirements(
+            model=runtime.model_id,
+            allow_mock=True,
+        ),
+        structured_actions=True,
+    )
+
+    result = agent.execute(database_session, "calculator-task")
+    metadata = result.evidence["runtime_metadata"]
+
+    assert result.state is AgentRunState.FAILED
+    assert result.gate_decision == "blocked"
+    assert metadata["completion_status"] == "completed"
+    assert metadata["coding_action_stage"] == "parse"
+    assert metadata["coding_action_error_classification"] == "CodingActionError"
+    assert metadata["agent_execution_status"] == "failed"
+    assert metadata["agent_error_classification"] == "CodingActionError"
+    assert metadata["agent_error_stage"] == "parse"
+
+    # Schema/policy validation errors are not syntax errors and must not retry.
+    assert "coding_action_format_repair_count" not in metadata
+    assert len(runtime.prompts) == 1
+
+    assert database_session.get(TaskRecord, "calculator-task").status == "blocked"
 
 
 def test_rejected_coding_action_records_execution_diagnostics(
