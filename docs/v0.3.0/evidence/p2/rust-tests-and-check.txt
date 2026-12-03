@@ -1,0 +1,44 @@
+$ cargo test
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.90s
+     Running unittests src\lib.rs (target\debug\deps\devrelayx_workbench_lib-00f55620dd0e7fb6.exe)
+
+running 20 tests
+test project_service::tests::parses_git_porcelain_status_without_fake_diff_data ... ok
+test project_service::tests::parses_git_rename_records_without_treating_the_source_as_a_change ... ok
+test project_service::tests::rejects_path_traversal_absolute_and_unc_paths ... ok
+test project_service::tests::persists_configurable_ignored_directories_and_always_protects_git_metadata ... ok
+test project_service::tests::rejects_windows_reserved_and_invalid_names ... ok
+test tests::accepts_loopback_backend_urls ... ok
+test tests::health_check_requests_the_local_health_endpoint ... ok
+test tests::rejects_credentials_and_non_root_paths ... ok
+test tests::rejects_non_loopback_and_non_http_urls ... ok
+test project_service::tests::preserves_line_endings_and_utf8_bom_on_save ... ok
+test project_service::tests::directory_delete_is_non_recursive ... ok
+test project_service::tests::rejects_symlink_escape_when_platform_allows_symlink_creation ... ok
+test project_service::tests::detects_external_edits_and_refuses_to_overwrite_them ... ok
+test project_service::tests::refuses_to_follow_symlinked_directories ... ok
+test project_service::tests::creates_renames_and_deletes_only_root_scoped_files ... ok
+test project_service::tests::applies_configurable_ignored_directories_to_tree_and_search ... ok
+test project_service::tests::rejects_binary_and_oversized_files ... ok
+test project_service::tests::persists_recent_projects_across_service_recreation ... ok
+test project_service::tests::keeps_directory_pages_bounded_and_resumable ... ok
+test project_service::tests::reads_real_git_status_and_tracked_and_untracked_diffs ... ok
+
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.89s
+
+     Running unittests src\main.rs (target\debug\deps\devrelayx_workbench-023ce6db3b408d39.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests devrelayx_workbench_lib
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+exit_code=0
+
+$ cargo check
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.92s
+exit_code=0

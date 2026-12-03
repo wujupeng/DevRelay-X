@@ -1,0 +1,36 @@
+$ npm test
+
+> devrelayx-workbench@0.3.0 test
+> vitest run
+
+
+ RUN  v4.1.12 C:/Users/DELL/IDEProjects/DevRelay-X/frontend
+
+
+ Test Files  2 passed (2)
+      Tests  6 passed (6)
+   Start at  08:50:04
+   Duration  3.91s (transform 219ms, setup 456ms, import 1.71s, tests 925ms, environment 1.56s)
+exit_code=0
+
+$ npm run build
+
+> devrelayx-workbench@0.3.0 build
+> tsc && vite build
+
+[36mvite v8.4.1 [32mbuilding client environment for production...[36m[39m
+transforming...
+✓ 7829 modules transformed.
+rendering chunks...
+[36m[vite-plugin-static-copy][39m [32mCopied 151 items.[39m
+computing gzip size...
+dist/index.html                   0.64 kB │ gzip:   0.41 kB
+dist/assets/index-D-vVcuqG.css  273.66 kB │ gzip:  40.78 kB
+dist/assets/index-D7RFAKHD.js   333.19 kB │ gzip: 101.51 kB
+
+[32m✓ built in 1.53s[39m
+exit_code=0
+
+$ npm audit --omit=dev
+found 0 vulnerabilities
+exit_code=0
