@@ -1,3 +1,4 @@
+import hashlib
 import json
 import subprocess
 import threading
@@ -520,8 +521,26 @@ class LocalCodingAgent:
                         gate_id="G3_EXECUTION",
                         state=AgentRunState.CANCELLED,
                     ) from error
-                runtime_metadata["completion_status"] = "error"
-                runtime_metadata["error_classification"] = type(error).__name__
+                runtime_metadata["agent_execution_status"] = "failed"
+                runtime_metadata["agent_error_classification"] = type(error).__name__
+                runtime_metadata["agent_error_message"] = redact_secrets(
+                    str(error)
+                )[:500]
+                runtime_metadata["agent_error_stage"] = runtime_metadata.get(
+                    "coding_action_stage", "generate"
+                )
+                if isinstance(error, CodingActionError):
+                    runtime_metadata["coding_action_error_classification"] = (
+                        type(error).__name__
+                    )
+                    runtime_metadata["coding_action_error_message"] = redact_secrets(
+                        str(error)
+                    )[:500]
+                if (
+                    not self.structured_actions
+                    or runtime_metadata["agent_error_stage"] == "generate"
+                ):
+                    runtime_metadata["completion_status"] = "error"
                 raise AgentRunFailure(
                     (
                         "structured coding actions failed"
@@ -1166,10 +1185,12 @@ class LocalCodingAgent:
                 runtime_metadata.get("started_at") or datetime.now(UTC).isoformat()
             )
             runtime_metadata["completion_status"] = "running"
+            runtime_metadata["coding_action_stage"] = "generate"
             try:
                 output = self._generate_with_failover(current_prompt, runtime_context)
             except (httpx.HTTPError, RuntimeError, ValueError):
                 raise
+            runtime_metadata["completion_status"] = "completed"
             self._check_cancelled("G3_EXECUTION")
             self._sync_runtime_metadata(
                 runtime_context,
@@ -1183,7 +1204,23 @@ class LocalCodingAgent:
                 run_record,
                 AgentRunState.APPLYING_PATCH,
             )
-            plan = protocol.parse(output)
+            runtime_metadata["coding_action_stage"] = "parse"
+            runtime_metadata["coding_action_response_length"] = len(output)
+            runtime_metadata["coding_action_response_sha256"] = hashlib.sha256(
+                output.encode("utf-8")
+            ).hexdigest()
+            try:
+                plan = protocol.parse(output)
+            except CodingActionError as error:
+                runtime_metadata["coding_action_error_classification"] = (
+                    type(error).__name__
+                )
+                runtime_metadata["coding_action_error_message"] = redact_secrets(
+                    str(error)
+                )[:500]
+                raise
+
+            runtime_metadata["coding_action_stage"] = "execute"
             if not plan.actions and not plan.complete:
                 raise CodingActionError(
                     "model returned no actions and did not complete the task"
@@ -1216,6 +1253,20 @@ class LocalCodingAgent:
                             gate_id="G3_EXECUTION",
                             state=AgentRunState.CANCELLED,
                         ) from error
+                    runtime_metadata["coding_action_error_classification"] = (
+                        type(error).__name__
+                    )
+                    runtime_metadata["coding_action_error_message"] = redact_secrets(
+                        str(error)
+                    )[:500]
+                    runtime_metadata["agent_execution_status"] = "failed"
+                    runtime_metadata["agent_error_classification"] = (
+                        type(error).__name__
+                    )
+                    runtime_metadata["agent_error_message"] = redact_secrets(
+                        str(error)
+                    )[:500]
+                    runtime_metadata["agent_error_stage"] = "execute"
                     action_evidence.append(
                         {
                             "tool": action.tool,
@@ -1255,6 +1306,7 @@ class LocalCodingAgent:
                 self._check_cancelled("G3_EXECUTION")
 
             if plan.complete:
+                runtime_metadata["coding_action_stage"] = "completed"
                 runtime_metadata["completion_status"] = "completed"
                 runtime_metadata["ended_at"] = datetime.now(UTC).isoformat()
                 return

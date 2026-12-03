@@ -844,6 +844,120 @@ def test_workspace_changes_during_tests_block_commit(
     assert database_session.get(TaskRecord, "calculator-task").status == "blocked"
 
 
+def test_invalid_coding_action_json_preserves_runtime_success_metadata(
+    tmp_path: Path, database_session: Session
+) -> None:
+    repository = tmp_path / "calculator"
+    shutil.copytree(Path(__file__).parents[1] / "fixtures" / "calculator", repository)
+    _make_git_repository(repository)
+    _create_task(database_session, repository)
+
+    invalid_response = "not-json"
+    runtime = CodingFixtureRuntime([invalid_response])
+    scheduler = RuntimeScheduler([runtime])
+    agent = LocalCodingAgent(
+        agent_id="fixture-coding-agent",
+        name="Fixture Coding Agent",
+        runtime=scheduler,
+        workspace_manager=WorkspaceManager(
+            tmp_path / "workspaces",
+            control_repository=tmp_path / "control",
+        ),
+        test_config=TestConfig(framework="pytest"),
+        iteration_config=IterationConfig(enabled=True, max_iterations=2),
+        policy_engine=_allow_high_risk_actions(),
+        runtime_requirements=RuntimeRequirements(
+            model=runtime.model_id,
+            allow_mock=True,
+        ),
+        structured_actions=True,
+    )
+
+    result = agent.execute(database_session, "calculator-task")
+    metadata = result.evidence["runtime_metadata"]
+
+    assert result.state is AgentRunState.FAILED
+    assert result.gate_decision == "blocked"
+    assert metadata["completion_status"] == "completed"
+    assert metadata["coding_action_stage"] == "parse"
+    assert metadata["coding_action_response_length"] == len(invalid_response)
+    assert metadata["coding_action_response_sha256"] == hashlib.sha256(
+        invalid_response.encode("utf-8")
+    ).hexdigest()
+    assert metadata["coding_action_error_classification"] == "CodingActionError"
+    assert metadata["agent_execution_status"] == "failed"
+    assert metadata["agent_error_classification"] == "CodingActionError"
+    assert metadata["agent_error_stage"] == "parse"
+    assert "strict JSON" in metadata["coding_action_error_message"]
+    assert invalid_response not in json.dumps(result.evidence)
+    assert database_session.get(TaskRecord, "calculator-task").status == "blocked"
+
+
+
+def test_rejected_coding_action_records_execution_diagnostics(
+    tmp_path: Path, database_session: Session
+) -> None:
+    repository = tmp_path / "calculator"
+    shutil.copytree(Path(__file__).parents[1] / "fixtures" / "calculator", repository)
+    _make_git_repository(repository)
+    _create_task(database_session, repository)
+
+    response = json.dumps(
+        {
+            "actions": [
+                {
+                    "tool": "read_file",
+                    "arguments": {"path": "missing-diagnostic-fixture.py"},
+                }
+            ],
+            "complete": False,
+            "summary": "Verify executor rejection diagnostics",
+        }
+    )
+    runtime = CodingFixtureRuntime([response])
+    scheduler = RuntimeScheduler([runtime])
+    agent = LocalCodingAgent(
+        agent_id="fixture-coding-agent",
+        name="Fixture Coding Agent",
+        runtime=scheduler,
+        workspace_manager=WorkspaceManager(
+            tmp_path / "workspaces",
+            control_repository=tmp_path / "control",
+        ),
+        test_config=TestConfig(framework="pytest"),
+        iteration_config=IterationConfig(enabled=True, max_iterations=2),
+        policy_engine=_allow_high_risk_actions(),
+        runtime_requirements=RuntimeRequirements(
+            model=runtime.model_id,
+            allow_mock=True,
+        ),
+        structured_actions=True,
+    )
+
+    result = agent.execute(database_session, "calculator-task")
+    metadata = result.evidence["runtime_metadata"]
+
+    assert result.state is AgentRunState.FAILED
+    assert result.gate_decision == "blocked"
+
+    # Model inference succeeded; the subsequent tool execution was rejected.
+    assert metadata["completion_status"] == "completed"
+    assert metadata["coding_action_stage"] == "execute"
+    assert metadata["agent_execution_status"] == "failed"
+    assert metadata["agent_error_stage"] == "execute"
+    assert metadata["agent_error_classification"] == "CodingActionError"
+    assert metadata["coding_action_error_classification"] == "CodingActionError"
+    assert "missing" in metadata["coding_action_error_message"]
+
+    actions = metadata["coding_actions"]
+    assert len(actions) == 1
+    assert actions[0]["tool"] == "read_file"
+    assert actions[0]["path"] == "missing-diagnostic-fixture.py"
+    assert actions[0]["status"] == "rejected"
+    assert actions[0]["error_classification"] == "CodingActionError"
+
+    assert database_session.get(TaskRecord, "calculator-task").status == "blocked"
+
 def test_runtime_generation_error_is_persisted_as_failed(
     tmp_path: Path, database_session: Session
 ) -> None:
