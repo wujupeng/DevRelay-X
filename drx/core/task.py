@@ -49,13 +49,28 @@ TASK_TRANSITIONS = MappingProxyType(
             }
         ),
         TaskStatus.IMPLEMENTED: frozenset(
-            {TaskStatus.VERIFYING, TaskStatus.FAIL, TaskStatus.BLOCKED}
+            {
+                TaskStatus.VERIFYING,
+                TaskStatus.FAIL,
+                TaskStatus.BLOCKED,
+                TaskStatus.CANCELLED,
+            }
         ),
         TaskStatus.VERIFYING: frozenset(
-            {TaskStatus.REVIEWING, TaskStatus.FAIL, TaskStatus.BLOCKED}
+            {
+                TaskStatus.REVIEWING,
+                TaskStatus.FAIL,
+                TaskStatus.BLOCKED,
+                TaskStatus.CANCELLED,
+            }
         ),
         TaskStatus.REVIEWING: frozenset(
-            {TaskStatus.VERIFYING, TaskStatus.FAIL, TaskStatus.BLOCKED}
+            {
+                TaskStatus.VERIFYING,
+                TaskStatus.FAIL,
+                TaskStatus.BLOCKED,
+                TaskStatus.CANCELLED,
+            }
         ),
         TaskStatus.PASS: frozenset(),
         TaskStatus.FAIL: frozenset(),

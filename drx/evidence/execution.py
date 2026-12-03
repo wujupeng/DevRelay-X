@@ -82,9 +82,17 @@ class AgentEvidence:
     state_transitions: tuple[str, ...] = ()
     verification_digest: str = ""
     runtime_metadata: dict[str, Any] = field(default_factory=dict)
+    workspace_id: str = ""
+    created_at: datetime | None = None
+    iteration_count: int = 0
+    max_iterations: int = 0
+    test_passed: bool | None = None
+    tests_run: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
+        if self.created_at is not None:
+            data["created_at"] = self.created_at.isoformat()
         data["started_at"] = self.started_at.isoformat()
         data["ended_at"] = self.ended_at.isoformat()
         data["changed_files"] = list(self.changed_files)
@@ -97,4 +105,49 @@ class AgentEvidence:
         data["test_output"] = redact_secrets(self.test_output)
         data["failure_reason"] = redact_secrets(self.failure_reason)
         data["runtime_metadata"] = redact_metadata(data["runtime_metadata"])
+        data["artifacts"] = {
+            "run.json": {
+                "run_id": data["run_id"],
+                "task_id": data["task_id"],
+                "workspace_id": data["workspace_id"],
+                "runtime_id": data["runtime_id"],
+                "model": data["runtime_metadata"].get("model"),
+                "status": data["state_transitions"][-1]
+                if data["state_transitions"]
+                else "",
+                "iteration_count": data["iteration_count"],
+                "max_iterations": data["max_iterations"],
+                "created_at": data.get("created_at"),
+                "started_at": data["started_at"],
+                "finished_at": data["ended_at"],
+            },
+            "runtime.json": data["runtime_metadata"],
+            "model.json": {
+                "model": data["runtime_metadata"].get("model"),
+                "token_usage": data["runtime_metadata"].get("token_usage"),
+            },
+            "actions.json": data["runtime_metadata"].get("coding_actions", []),
+            "tests.json": {
+                "command": data["test_command"],
+                "exit_code": data["test_exit_code"],
+                "stdout": data["test_stdout"],
+                "stderr": data["test_stderr"],
+                "duration_seconds": data["test_duration_seconds"],
+                "passed": data["test_passed"],
+                "failed": (
+                    not data["test_passed"]
+                    if data["test_passed"] is not None
+                    else None
+                ),
+                "tests_run": data["tests_run"],
+                "runs": data["runtime_metadata"].get("test_runs", []),
+            },
+            "git-status.txt": data["git_status"],
+            "git-diff.patch": data["diff"],
+            "timeline.json": {
+                "transitions": data["state_transitions"],
+                "started_at": data["started_at"],
+                "finished_at": data["ended_at"],
+            },
+        }
         return data

@@ -53,6 +53,26 @@ class PolicyEngine:
                 "tool-file-edit",
                 frozenset({"G1_WORKSPACE", "G2_TASK"}),
             ),
+            "tool.file_delete": (
+                "tool-file-delete",
+                frozenset({"G1_WORKSPACE", "G2_TASK"}),
+            ),
+            "tool.list_files": (
+                "tool-list-files",
+                frozenset({"G1_WORKSPACE"}),
+            ),
+            "tool.run_test": (
+                "tool-run-test",
+                frozenset({"G1_WORKSPACE", "G3_EXECUTION"}),
+            ),
+            "tool.git_status": (
+                "tool-git-status",
+                frozenset({"G1_WORKSPACE"}),
+            ),
+            "tool.git_diff": (
+                "tool-git-diff",
+                frozenset({"G1_WORKSPACE"}),
+            ),
             "tool.bash_exec": (
                 "tool-bash-exec",
                 frozenset({"G1_WORKSPACE", "G3_EXECUTION"}),
@@ -94,6 +114,7 @@ class PolicyEngine:
             "runtime.generate",
             "workspace.apply_diff",
             "git.commit",
+            "tool.file_delete",
             "tool.bash_exec",
             "tool.file_write",
             "tool.file_edit",

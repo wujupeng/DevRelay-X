@@ -3,6 +3,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -11,6 +12,10 @@ from drx.evidence.test import TestEvidence
 from drx.testing.runner import MultiLanguageTestRunner
 
 TestResult = TestEvidence
+
+
+class ExecutionCancelledError(RuntimeError):
+    pass
 
 
 class TestRunner:
@@ -39,7 +44,12 @@ class TestRunner:
             return "unittest"
         return None
 
-    def run(self, workspace: str | Path) -> TestEvidence:
+    def run(
+        self,
+        workspace: str | Path,
+        *,
+        cancel_event: threading.Event | None = None,
+    ) -> TestEvidence:
         root = Path(workspace).resolve()
         framework = self.config.framework
         detected = self.detect_framework(root) if framework == "auto" else framework
@@ -63,15 +73,23 @@ class TestRunner:
         env["GIT_TERMINAL_PROMPT"] = "0"
         start = time.monotonic()
         try:
-            result = subprocess.run(
-                command,
-                cwd=root,
-                env=env,
-                check=False,
-                capture_output=True,
-                text=True,
-                timeout=self.config.timeout_seconds,
-            )
+            if cancel_event is None:
+                result = subprocess.run(
+                    command,
+                    cwd=root,
+                    env=env,
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                    timeout=self.config.timeout_seconds,
+                )
+            else:
+                result = self._run_cancellable(
+                    command,
+                    root,
+                    env,
+                    cancel_event,
+                )
             duration = time.monotonic() - start
             output = result.stdout + result.stderr
             tests_run = self._test_count(detected, output)
@@ -105,6 +123,52 @@ class TestRunner:
                 False,
                 True,
             )
+
+    def _run_cancellable(
+        self,
+        command: tuple[str, ...],
+        root: Path,
+        env: dict[str, str],
+        cancel_event: threading.Event,
+    ) -> subprocess.CompletedProcess[str]:
+        process = subprocess.Popen(
+            command,
+            cwd=root,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        deadline = time.monotonic() + self.config.timeout_seconds
+        while True:
+            if cancel_event.is_set():
+                process.terminate()
+                try:
+                    process.communicate(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.communicate()
+                raise ExecutionCancelledError("test execution was cancelled")
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                process.kill()
+                stdout, stderr = process.communicate()
+                raise subprocess.TimeoutExpired(
+                    command,
+                    self.config.timeout_seconds,
+                    output=stdout,
+                    stderr=stderr,
+                )
+            try:
+                stdout, stderr = process.communicate(timeout=min(0.1, remaining))
+                return subprocess.CompletedProcess(
+                    command,
+                    process.returncode,
+                    stdout,
+                    stderr,
+                )
+            except subprocess.TimeoutExpired:
+                continue
 
     @staticmethod
     def _test_count(framework: str, output: str) -> int:

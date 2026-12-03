@@ -1,8 +1,10 @@
 import json
 import subprocess
+import threading
 import uuid
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -10,6 +12,10 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from drx.agent.capabilities import AgentCapabilities, AgentCapability
+from drx.agent.coding_actions import (
+    CodingActionError,
+    CodingActionProtocol,
+)
 from drx.agent.config import IterationConfig, TestConfig
 from drx.agent.feedback import FailureFeedbackBuilder
 from drx.agent.iteration import IterationLoop
@@ -22,7 +28,7 @@ from drx.evidence.test import TestEvidence
 from drx.evidence.verifier import EvidenceVerificationError, EvidenceVerifier
 from drx.execution.lifecycle import ExecutionLifecycle
 from drx.execution.prompt import TaskPromptBuilder, TaskPromptInput
-from drx.execution.test_runner import TestRunner
+from drx.execution.test_runner import ExecutionCancelledError, TestRunner
 from drx.git.service import GitService
 from drx.models.agent import AgentRecord
 from drx.models.evidence import EvidenceRecord
@@ -77,6 +83,7 @@ class LocalCodingAgent:
         allow_local_commit: bool = True,
         iteration_config: IterationConfig | None = None,
         runtime_requirements: RuntimeRequirements | None = None,
+        structured_actions: bool = False,
     ) -> None:
         self.agent_id = agent_id
         self.name = name
@@ -91,6 +98,19 @@ class LocalCodingAgent:
         self.iteration_config = iteration_config or IterationConfig()
         self.runtime_requirements = runtime_requirements or RuntimeRequirements()
         self.feedback_builder = FailureFeedbackBuilder()
+        self.structured_actions = structured_actions
+        self._cancel_requested = threading.Event()
+        self.coding_action_protocol = (
+            CodingActionProtocol(
+                cancel_event=self._cancel_requested,
+                capabilities=self.capabilities(),
+            )
+            if structured_actions
+            else None
+        )
+        self._active_runtime: ModelRuntime | None = None
+        self._active_run_id: str | None = None
+        self._cancellation_error_classification: str | None = None
 
     def identify(self) -> dict[str, str]:
         return {"id": self.agent_id, "name": self.name, "type": "local-coding-agent"}
@@ -104,6 +124,16 @@ class LocalCodingAgent:
                 AgentCapability("workspace-isolation", "Uses a managed Git workspace"),
                 AgentCapability("workspace-context-read", "Reads permitted workspace context"),
                 AgentCapability("unified-diff-only", "Applies validated unified diffs"),
+                AgentCapability("tool-dispatch", "Dispatches policy-checked coding actions"),
+                AgentCapability("tool-file-read", "Reads permitted workspace files"),
+                AgentCapability("tool-list-files", "Lists permitted workspace files"),
+                AgentCapability("tool-file-delete", "Deletes permitted workspace files"),
+                AgentCapability("tool-run-test", "Runs the configured test suite"),
+                AgentCapability("tool-git-status", "Reads real workspace Git status"),
+                AgentCapability("tool-git-diff", "Reads real workspace Git diff"),
+                AgentCapability("tool-file-write", "Creates or updates workspace files"),
+                AgentCapability("tool-file-edit", "Edits workspace files by exact match"),
+                AgentCapability("tool-search", "Searches permitted workspace files"),
                 AgentCapability("test-execution", "Executes the configured Python test suite"),
                 AgentCapability("git-evidence", "Collects status, diff, and commit evidence"),
                 AgentCapability("git-commit", "Creates a managed local Git commit"),
@@ -141,7 +171,7 @@ class LocalCodingAgent:
         workspace_path: str,
         workspace_context: str,
     ) -> str:
-        return self.prompt_builder.build(
+        prompt = self.prompt_builder.build(
             TaskPromptInput(
                 project_id=project_id,
                 project_name=project_name,
@@ -153,6 +183,50 @@ class LocalCodingAgent:
                 workspace_context=workspace_context,
             )
         )
+        if not self.structured_actions:
+            return prompt
+        prefix, separator, _ = prompt.partition(
+            "\nOutput format for NEW files"
+        )
+        if not separator:
+            raise RuntimeError("structured coding-action prompt could not be built")
+        return (
+            prefix
+            + "\n"
+            + CodingActionProtocol.instructions()
+            + "\n\nDo not merge, push, deploy, or modify Git remotes. "
+            "Do not access or modify any repository outside the allowed workspace. "
+            "Do not fabricate test output, Git state, or evidence. "
+            "Only DevRelay-X evaluates acceptance and Gate results."
+        )
+
+    def request_cancel(self) -> bool:
+        self._cancel_requested.set()
+        runtime = self._active_runtime
+        if runtime is None:
+            return True
+        try:
+            return runtime.cancel()
+        except (httpx.HTTPError, OSError, RuntimeError, ValueError) as error:
+            self._cancellation_error_classification = type(error).__name__
+            return False
+
+    @property
+    def active_run_id(self) -> str | None:
+        return self._active_run_id
+
+    def cancel_run(self, run_id: str) -> bool:
+        if not run_id or run_id != self._active_run_id:
+            return False
+        return self.request_cancel()
+
+    def _check_cancelled(self, gate_id: str) -> None:
+        if self._cancel_requested.is_set():
+            raise AgentRunFailure(
+                "run cancellation was requested",
+                gate_id=gate_id,
+                state=AgentRunState.CANCELLED,
+            )
 
     def start_run(
         self,
@@ -174,6 +248,7 @@ class LocalCodingAgent:
             agent_id=self.agent_id,
             runtime_id=runtime_id,
             status=agent_run.state.value,
+            created_at=agent_run.started_at,
             started_at=agent_run.started_at,
         )
         session.add(record)
@@ -195,6 +270,8 @@ class LocalCodingAgent:
         *,
         branch: str | None = None,
     ) -> AgentRunResult:
+        self._cancel_requested.clear()
+        self._cancellation_error_classification = None
         task_record = session.get(TaskRecord, task_id)
         if task_record is None:
             raise ValueError(f"unknown task: {task_id}")
@@ -208,6 +285,7 @@ class LocalCodingAgent:
             raise ValueError("task is missing its requirement or project")
 
         run_id = uuid.uuid4().hex
+        self._active_run_id = run_id
         if isinstance(self.runtime, RuntimeScheduler):
             scheduler: RuntimeScheduler | None = self.runtime
             runtime: ModelRuntime | None = None
@@ -234,6 +312,7 @@ class LocalCodingAgent:
             if runtime is not None
             else None
         )
+        self._active_runtime = runtime
         runtime_id = (
             f"{runtime_identity['type']}:{runtime_identity['model']}"
         )
@@ -256,6 +335,11 @@ class LocalCodingAgent:
         agent_run, run_record = self.start_run(
             session, run_id=run_id, task_id=task_id, runtime_id=runtime_id
         )
+        run_record.model = str(runtime_identity.get("model") or "")
+        run_record.max_iterations = (
+            self.iteration_config.max_iterations if self.structured_actions else 0
+        )
+        session.commit()
         checks: dict[str, bool | None | GateStatus] = {
             "G0_ENVIRONMENT": None,
             "G1_WORKSPACE": None,
@@ -271,6 +355,11 @@ class LocalCodingAgent:
         failure_reason = ""
 
         try:
+            if self.structured_actions:
+                self._transition_run(
+                    session, agent_run, run_record, AgentRunState.QUEUED
+                )
+            self._check_cancelled("G0_ENVIRONMENT")
             self._transition_run(session, agent_run, run_record, AgentRunState.PREPARING)
             self._authorize("task.execute", "G2_TASK", checks)
             self._authorize("runtime.health_check", "G0_ENVIRONMENT", checks)
@@ -284,6 +373,7 @@ class LocalCodingAgent:
                         requirements=self.runtime_requirements,
                         selection=selection,
                     )
+                    self._active_runtime = runtime
                     runtime_identity = selection.identity
                     runtime_id = (
                         f"{runtime_identity.get('type', 'runtime')}:"
@@ -291,6 +381,7 @@ class LocalCodingAgent:
                     )
                     agent_run.runtime_id = runtime_id
                     run_record.runtime_id = runtime_id
+                    run_record.model = str(runtime_identity.get("model") or "")
                     self._sync_runtime_metadata(
                         runtime_context,
                         agent_run,
@@ -300,6 +391,9 @@ class LocalCodingAgent:
                 if runtime_context is None:
                     raise RuntimeError("runtime execution context was not selected")
                 runtime_available = runtime_context.runtime.health_check()
+                self._check_cancelled("G0_ENVIRONMENT")
+            except AgentRunFailure:
+                raise
             except (httpx.HTTPError, RuntimeError) as error:
                 runtime_metadata["error_classification"] = type(error).__name__
                 runtime_metadata["completion_status"] = "error"
@@ -353,9 +447,18 @@ class LocalCodingAgent:
 
             self._transition_run(session, agent_run, run_record, AgentRunState.RUNNING)
             self._authorize("workspace.create", "G1_WORKSPACE", checks)
+            if self.structured_actions:
+                repository_source = Path(project.repository).expanduser()
+                if repository_source.is_symlink() or not repository_source.is_dir():
+                    raise AgentRunFailure(
+                        "A400 production runs require an approved local Git workspace",
+                        gate_id="G1_WORKSPACE",
+                    )
             workspace = self.prepare_workspace(
                 f"run-{run_id}", project.repository, branch
             )
+            self._check_cancelled("G1_WORKSPACE")
+            run_record.workspace_id = workspace.id
             run_record.workspace = str(workspace.repository)
             run_record.initial_commit = workspace.initial_head
             checks["G1_WORKSPACE"] = True
@@ -379,44 +482,74 @@ class LocalCodingAgent:
                 workspace_context=context,
             )
             self._authorize("runtime.generate", "G3_EXECUTION", checks)
+            collector = GitEvidenceCollector(workspace.repository)
             try:
-                runtime_metadata["started_at"] = datetime.now(UTC).isoformat()
-                runtime_metadata["completion_status"] = "running"
-                patch = self._generate_with_failover(prompt, runtime_context)
-                runtime_metadata["completion_status"] = "completed"
-                self._sync_runtime_metadata(
-                    runtime_context,
-                    agent_run,
-                    run_record,
-                    runtime_metadata,
-                )
+                if self.structured_actions:
+                    runtime_metadata["coding_actions"] = []
+                    self._generate_structured_actions(
+                        session=session,
+                        prompt=prompt,
+                        run_id=run_id,
+                        workspace=workspace,
+                        runtime_context=runtime_context,
+                        agent_run=agent_run,
+                        run_record=run_record,
+                        checks=checks,
+                        runtime_metadata=runtime_metadata,
+                        repair_iteration=0,
+                    )
+                    self._authorize("git.collect_evidence", "G5_GIT", checks)
+                    git_evidence = collector.collect(workspace.initial_head)
+                else:
+                    runtime_metadata["started_at"] = datetime.now(UTC).isoformat()
+                    runtime_metadata["completion_status"] = "running"
+                    patch = self._generate_with_failover(prompt, runtime_context)
+                    runtime_metadata["completion_status"] = "completed"
+                    self._sync_runtime_metadata(
+                        runtime_context,
+                        agent_run,
+                        run_record,
+                        runtime_metadata,
+                    )
+            except AgentRunFailure:
+                raise
             except (httpx.HTTPError, RuntimeError, ValueError) as error:
+                if self._cancel_requested.is_set():
+                    raise AgentRunFailure(
+                        "run cancellation was requested",
+                        gate_id="G3_EXECUTION",
+                        state=AgentRunState.CANCELLED,
+                    ) from error
                 runtime_metadata["completion_status"] = "error"
                 runtime_metadata["error_classification"] = type(error).__name__
                 raise AgentRunFailure(
-                    "model runtime failed during generation",
+                    (
+                        "structured coding actions failed"
+                        if self.structured_actions
+                        else "model runtime failed during generation"
+                    ),
                     gate_id="G3_EXECUTION",
                     state=AgentRunState.FAILED,
                 ) from error
-            collector = GitEvidenceCollector(workspace.repository)
-            try:
-                self._authorize("workspace.apply_diff", "G3_EXECUTION", checks)
-                if "===FILE:" in patch or "===INSERT:" in patch:
-                    collector.write_files(patch)
-                else:
-                    collector.apply_patch(patch)
-                self._authorize("git.collect_evidence", "G5_GIT", checks)
-                git_evidence = collector.collect(workspace.initial_head)
-            except PermissionError as error:
-                raise AgentRunFailure(
-                    "runtime diff violates workspace security restrictions",
-                    gate_id="G3_EXECUTION",
-                ) from error
-            except (RuntimeError, ValueError, subprocess.SubprocessError) as error:
-                raise AgentRunFailure(
-                    f"runtime did not produce applicable file content or diff: {error}",
-                    gate_id="G3_EXECUTION",
-                ) from error
+            if not self.structured_actions:
+                try:
+                    self._authorize("workspace.apply_diff", "G3_EXECUTION", checks)
+                    if "===FILE:" in patch or "===INSERT:" in patch:
+                        collector.write_files(patch)
+                    else:
+                        collector.apply_patch(patch)
+                    self._authorize("git.collect_evidence", "G5_GIT", checks)
+                    git_evidence = collector.collect(workspace.initial_head)
+                except PermissionError as error:
+                    raise AgentRunFailure(
+                        "runtime diff violates workspace security restrictions",
+                        gate_id="G3_EXECUTION",
+                    ) from error
+                except (RuntimeError, ValueError, subprocess.SubprocessError) as error:
+                    raise AgentRunFailure(
+                        f"runtime did not produce applicable file content or diff: {error}",
+                        gate_id="G3_EXECUTION",
+                    ) from error
 
             checks["G3_EXECUTION"] = bool(git_evidence.diff.strip())
             if not checks["G3_EXECUTION"]:
@@ -436,7 +569,26 @@ class LocalCodingAgent:
 
             try:
                 self._authorize("tests.run", "G4_TEST", checks)
-                test_result = self.test_runner.run(workspace.repository)
+                self._check_cancelled("G4_TEST")
+                if self.structured_actions:
+                    test_result = self.test_runner.run(
+                        workspace.repository,
+                        cancel_event=self._cancel_requested,
+                    )
+                else:
+                    test_result = self.test_runner.run(workspace.repository)
+                self._check_cancelled("G4_TEST")
+                runtime_metadata.setdefault("test_runs", []).append(
+                    {"iteration": 0, **test_result.to_dict()}
+                )
+            except AgentRunFailure:
+                raise
+            except ExecutionCancelledError as error:
+                raise AgentRunFailure(
+                    "test execution was cancelled",
+                    gate_id="G4_TEST",
+                    state=AgentRunState.CANCELLED,
+                ) from error
             except (OSError, RuntimeError, subprocess.SubprocessError) as error:
                 raise AgentRunFailure(
                     "no configured Python test suite could be found",
@@ -492,6 +644,7 @@ class LocalCodingAgent:
                     git_evidence=git_evidence,
                     run_id=run_id,
                     runtime_context=runtime_context,
+                    runtime_metadata=runtime_metadata,
                 )
                 if test_result.passed and git_evidence is not None:
                     try:
@@ -524,6 +677,7 @@ class LocalCodingAgent:
 
             commit_failed = False
             if test_result.passed and self.allow_local_commit:
+                self._check_cancelled("G5_GIT")
                 self._authorize("git.commit", "G5_GIT", checks)
                 try:
                     GitService(
@@ -566,10 +720,15 @@ class LocalCodingAgent:
                 TaskStatus.IMPLEMENTED.value,
                 TaskStatus.VERIFYING.value,
             }:
+                target_status = (
+                    TaskStatus.CANCELLED
+                    if error.state is AgentRunState.CANCELLED
+                    else TaskStatus.BLOCKED
+                )
                 blocked_task = transition_task(
                     Task(task_record.id, task_record.requirement_id, task_record.title,
                          TaskStatus(task_record.status)),
-                    TaskStatus.BLOCKED,
+                    target_status,
                 )
                 task_record.status = blocked_task.status.value
             session.commit()
@@ -592,6 +751,11 @@ class LocalCodingAgent:
         runtime_metadata["ended_at"] = (
             runtime_metadata.get("ended_at") or ended_at.isoformat()
         )
+        runtime_metadata["cancellation_requested"] = self._cancel_requested.is_set()
+        if self._cancellation_error_classification is not None:
+            runtime_metadata["cancellation_error_classification"] = (
+                self._cancellation_error_classification
+            )
         provisional_evidence = AgentEvidence(
             task_id=task_id,
             run_id=run_id,
@@ -622,6 +786,12 @@ class LocalCodingAgent:
             failure_reason=failure_reason,
             state_transitions=tuple(agent_run.transitions),
             runtime_metadata=runtime_metadata,
+            workspace_id=workspace.id if workspace else "",
+            created_at=run_record.created_at,
+            iteration_count=run_record.iteration_count,
+            max_iterations=run_record.max_iterations,
+            test_passed=test_result.passed if test_result else None,
+            tests_run=test_result.tests_run if test_result else 0,
         )
         evidence_row = EvidenceRecord(
             id=uuid.uuid4().hex,
@@ -661,6 +831,26 @@ class LocalCodingAgent:
                     if failure_reason
                     else verification_failure
                 )
+        else:
+            missing_evidence = []
+            if task_record.status != TaskStatus.VERIFYING:
+                missing_evidence.append(f"task status is {task_record.status!r}")
+            if agent_run.state is not AgentRunState.EVIDENCE_COLLECTED:
+                missing_evidence.append(f"run state is {agent_run.state.value!r}")
+            if test_result is None:
+                missing_evidence.append("test evidence is unavailable")
+            if git_evidence is None:
+                missing_evidence.append("Git evidence is unavailable")
+            evidence_blocker = (
+                "execution evidence could not be attested: "
+                + ", ".join(missing_evidence)
+            )
+            if not failure_reason:
+                failure_reason = evidence_blocker
+        provisional_evidence = replace(
+            provisional_evidence,
+            failure_reason=redact_secrets(failure_reason),
+        )
         checks["G6_EVIDENCE"] = verified_evidence is not None
 
         gate_evaluation = self.gate_engine.evaluate_gates(
@@ -720,6 +910,7 @@ class LocalCodingAgent:
         evidence_data = evidence.to_dict()
         evidence_json = json.dumps(evidence_data, ensure_ascii=True)
         run_record.ended_at = ended_at
+        run_record.finished_at = ended_at
         run_record.final_commit = evidence.final_commit
         run_record.evidence_json = evidence_json
         run_record.failure_reason = redact_secrets(failure_reason)
@@ -745,6 +936,8 @@ class LocalCodingAgent:
                 evidence_record=evidence_row,
             )
         session.commit()
+        self._active_runtime = None
+        self._active_run_id = None
         return AgentRunResult(run_id, agent_run.state, gate_decision.value, evidence_data)
 
     def _iterate_to_pass(
@@ -761,55 +954,109 @@ class LocalCodingAgent:
         git_evidence: GitEvidence | None,
         run_id: str,
         runtime_context: RuntimeExecutionContext,
+        runtime_metadata: dict[str, Any],
     ) -> tuple[TestEvidence, GitEvidence | None]:
         iteration_loop = IterationLoop(run_id, self.iteration_config)
         while not test_result.passed and iteration_loop.should_continue():
             iteration_loop.increment()
             self._authorize("iteration.retry", "G3_EXECUTION", checks)
             self._transition_run(
-                session, agent_run, run_record, AgentRunState.ITERATING
+                session,
+                agent_run,
+                run_record,
+                (
+                    AgentRunState.REPAIRING
+                    if self.structured_actions
+                    else AgentRunState.ITERATING
+                ),
             )
             feedback = self.feedback_builder.build(
                 failed_tests_output=test_result.stdout + "\n" + test_result.stderr,
                 current_diff=git_evidence.diff if git_evidence else "",
                 iteration_index=iteration_loop.iteration_count,
+                test_command=test_result.command,
+                exit_code=test_result.exit_code,
+                stdout=test_result.stdout,
+                stderr=test_result.stderr,
+                current_code=self.workspace_manager.collect_context(workspace),
             )
             combined_prompt = initial_prompt + "\n" + feedback
-            collector.reset_to(workspace.initial_head)
-            self._transition_run(
-                session, agent_run, run_record, AgentRunState.RUNNING
-            )
-            try:
-                patch = self._generate_with_failover(
-                    combined_prompt,
-                    runtime_context,
+            self._check_cancelled("G3_EXECUTION")
+            if not self.structured_actions:
+                collector.reset_to(workspace.initial_head)
+            if self.structured_actions:
+                try:
+                    self._generate_structured_actions(
+                        session=session,
+                        prompt=combined_prompt,
+                        run_id=run_id,
+                        workspace=workspace,
+                        runtime_context=runtime_context,
+                        agent_run=agent_run,
+                        run_record=run_record,
+                        checks=checks,
+                        runtime_metadata=runtime_metadata,
+                        repair_iteration=iteration_loop.iteration_count,
+                    )
+                    self._authorize("git.collect_evidence", "G5_GIT", checks)
+                    git_evidence = collector.collect(workspace.initial_head)
+                except AgentRunFailure:
+                    for record in iteration_loop.records:
+                        session.add(record)
+                    run_record.iteration_count = iteration_loop.iteration_count
+                    session.commit()
+                    raise
+                except (httpx.HTTPError, RuntimeError, ValueError) as error:
+                    for record in iteration_loop.records:
+                        session.add(record)
+                    run_record.iteration_count = iteration_loop.iteration_count
+                    session.commit()
+                    if self._cancel_requested.is_set():
+                        raise AgentRunFailure(
+                            "run cancellation was requested",
+                            gate_id="G3_EXECUTION",
+                            state=AgentRunState.CANCELLED,
+                        ) from error
+                    raise AgentRunFailure(
+                        f"iteration {iteration_loop.iteration_count} structured actions failed",
+                        gate_id="G3_EXECUTION",
+                        state=AgentRunState.FAILED,
+                    ) from error
+            else:
+                self._transition_run(
+                    session, agent_run, run_record, AgentRunState.RUNNING
                 )
-            except (httpx.HTTPError, RuntimeError, ValueError) as error:
-                for record in iteration_loop.records:
-                    session.add(record)
-                run_record.iteration_count = iteration_loop.iteration_count
-                session.commit()
-                raise AgentRunFailure(
-                    f"iteration {iteration_loop.iteration_count} runtime failed: {error}",
-                    gate_id="G3_EXECUTION",
-                    state=AgentRunState.FAILED,
-                ) from error
-            try:
-                if "===FILE:" in patch or "===INSERT:" in patch:
-                    collector.write_files(patch)
-                else:
-                    collector.apply_patch(patch)
-                git_evidence = collector.collect(workspace.initial_head)
-            except (
-                PermissionError,
-                RuntimeError,
-                ValueError,
-                subprocess.SubprocessError,
-            ):
-                iteration_loop.record(combined_prompt, outcome="apply_error")
-                run_record.iteration_count = iteration_loop.iteration_count
-                session.commit()
-                continue
+                try:
+                    patch = self._generate_with_failover(
+                        combined_prompt,
+                        runtime_context,
+                    )
+                except (httpx.HTTPError, RuntimeError, ValueError) as error:
+                    for record in iteration_loop.records:
+                        session.add(record)
+                    run_record.iteration_count = iteration_loop.iteration_count
+                    session.commit()
+                    raise AgentRunFailure(
+                        f"iteration {iteration_loop.iteration_count} runtime failed: {error}",
+                        gate_id="G3_EXECUTION",
+                        state=AgentRunState.FAILED,
+                    ) from error
+                try:
+                    if "===FILE:" in patch or "===INSERT:" in patch:
+                        collector.write_files(patch)
+                    else:
+                        collector.apply_patch(patch)
+                    git_evidence = collector.collect(workspace.initial_head)
+                except (
+                    PermissionError,
+                    RuntimeError,
+                    ValueError,
+                    subprocess.SubprocessError,
+                ):
+                    iteration_loop.record(combined_prompt, outcome="apply_error")
+                    run_record.iteration_count = iteration_loop.iteration_count
+                    session.commit()
+                    continue
             checks["G3_EXECUTION"] = bool(git_evidence.diff.strip())
             self._transition_run(
                 session, agent_run, run_record, AgentRunState.CHANGED
@@ -818,7 +1065,37 @@ class LocalCodingAgent:
                 session, agent_run, run_record, AgentRunState.TESTING
             )
             try:
-                test_result = self.test_runner.run(workspace.repository)
+                self._check_cancelled("G4_TEST")
+                if self.structured_actions:
+                    test_result = self.test_runner.run(
+                        workspace.repository,
+                        cancel_event=self._cancel_requested,
+                    )
+                else:
+                    test_result = self.test_runner.run(workspace.repository)
+                self._check_cancelled("G4_TEST")
+                runtime_metadata.setdefault("test_runs", []).append(
+                    {
+                        "iteration": iteration_loop.iteration_count,
+                        **test_result.to_dict(),
+                    }
+                )
+            except AgentRunFailure:
+                for record in iteration_loop.records:
+                    session.add(record)
+                run_record.iteration_count = iteration_loop.iteration_count
+                session.commit()
+                raise
+            except ExecutionCancelledError as error:
+                for record in iteration_loop.records:
+                    session.add(record)
+                run_record.iteration_count = iteration_loop.iteration_count
+                session.commit()
+                raise AgentRunFailure(
+                    "test execution was cancelled",
+                    gate_id="G4_TEST",
+                    state=AgentRunState.CANCELLED,
+                ) from error
             except (
                 OSError,
                 RuntimeError,
@@ -853,6 +1130,151 @@ class LocalCodingAgent:
             session.commit()
         return test_result, git_evidence
 
+    def _generate_structured_actions(
+        self,
+        *,
+        session: Session,
+        prompt: str,
+        run_id: str,
+        workspace: Workspace,
+        runtime_context: RuntimeExecutionContext,
+        agent_run: AgentRun,
+        run_record: RunRecord,
+        checks: dict[str, bool | None | GateStatus],
+        runtime_metadata: dict[str, Any],
+        repair_iteration: int,
+    ) -> None:
+        protocol = self.coding_action_protocol
+        if protocol is None:
+            raise RuntimeError("structured coding actions are not enabled")
+        current_prompt = prompt
+        action_count = 0
+        action_evidence = runtime_metadata.setdefault("coding_actions", [])
+        if not isinstance(action_evidence, list):
+            raise RuntimeError("coding-action evidence storage is invalid")
+
+        for round_index in range(5):
+            self._check_cancelled("G3_EXECUTION")
+            self._transition_run(
+                session,
+                agent_run,
+                run_record,
+                AgentRunState.MODEL_THINKING,
+            )
+            self._authorize("runtime.generate", "G3_EXECUTION", checks)
+            runtime_metadata["started_at"] = (
+                runtime_metadata.get("started_at") or datetime.now(UTC).isoformat()
+            )
+            runtime_metadata["completion_status"] = "running"
+            try:
+                output = self._generate_with_failover(current_prompt, runtime_context)
+            except (httpx.HTTPError, RuntimeError, ValueError):
+                raise
+            self._check_cancelled("G3_EXECUTION")
+            self._sync_runtime_metadata(
+                runtime_context,
+                agent_run,
+                run_record,
+                runtime_metadata,
+            )
+            self._transition_run(
+                session,
+                agent_run,
+                run_record,
+                AgentRunState.APPLYING_PATCH,
+            )
+            plan = protocol.parse(output)
+            if not plan.actions and not plan.complete:
+                raise CodingActionError(
+                    "model returned no actions and did not complete the task"
+                )
+            if action_count + len(plan.actions) > 20:
+                raise CodingActionError("coding-action run exceeded its action limit")
+
+            feedback_items: list[dict[str, str]] = []
+            for action in plan.actions:
+                self._check_cancelled("G3_EXECUTION")
+                self._authorize("tool.dispatch", "G3_EXECUTION", checks)
+                try:
+                    result = protocol.execute(
+                        action,
+                        workspace=workspace.repository,
+                        run_id=run_id,
+                        iteration_id=(
+                            f"{run_id}-{repair_iteration}-{round_index}"
+                        ),
+                        passed_gates=frozenset(
+                            gate_id
+                            for gate_id, is_passed in checks.items()
+                            if is_passed is True
+                        ),
+                    )
+                except CodingActionError as error:
+                    if self._cancel_requested.is_set():
+                        raise AgentRunFailure(
+                            "run cancellation was requested",
+                            gate_id="G3_EXECUTION",
+                            state=AgentRunState.CANCELLED,
+                        ) from error
+                    action_evidence.append(
+                        {
+                            "tool": action.tool,
+                            "path": str(action.arguments.get("path", "")),
+                            "status": "rejected",
+                            "error_classification": type(error).__name__,
+                        }
+                    )
+                    raise AgentRunFailure(
+                        "coding action failed workspace or policy validation: "
+                        f"{redact_secrets(str(error))[:500]}",
+                        gate_id="G3_EXECUTION",
+                        state=AgentRunState.FAILED,
+                    ) from error
+                action_evidence.append(
+                    {
+                        **protocol.evidence_dict(result),
+                        "status": "applied",
+                    }
+                )
+                feedback_items.append(
+                    {
+                        "tool": action.tool,
+                        "path": result.evidence.path,
+                        "sha256": result.evidence.output_sha256,
+                        "result": result.output,
+                    }
+                )
+                action_count += 1
+                if action.tool in {
+                    "write_file",
+                    "create_file",
+                    "edit_file",
+                    "delete_file",
+                }:
+                    checks["G3_EXECUTION"] = True
+                self._check_cancelled("G3_EXECUTION")
+
+            if plan.complete:
+                runtime_metadata["completion_status"] = "completed"
+                runtime_metadata["ended_at"] = datetime.now(UTC).isoformat()
+                return
+
+            if not feedback_items:
+                raise CodingActionError(
+                    "model requested another action round without tool results"
+                )
+            if round_index == 4:
+                raise CodingActionError("coding-action round limit was reached")
+            feedback = json.dumps(feedback_items, ensure_ascii=True)
+            if len(feedback) > 24_000:
+                feedback = feedback[:24_000] + " [tool output truncated]"
+            current_prompt = (
+                prompt
+                + "\n\nResults from the previous authorized workspace actions:\n"
+                + feedback
+                + "\nContinue using the required JSON action format."
+            )
+
     def _generate_with_failover(
         self,
         prompt: str,
@@ -879,12 +1301,19 @@ class LocalCodingAgent:
             try:
                 output = context.runtime.generate(prompt)
                 attempt["status"] = "completed"
+                attempt["execution"] = self._runtime_attempt_metadata(
+                    context.runtime
+                )
                 return output
             except (httpx.HTTPError, RuntimeError, ValueError) as error:
                 attempt["status"] = "error"
                 attempt["error_classification"] = type(error).__name__
+                attempt["execution"] = self._runtime_attempt_metadata(
+                    context.runtime
+                )
                 if (
                     context.scheduler is None
+                    or context.requirements.node_id is not None
                     or retries >= self.iteration_config.runtime_retry
                 ):
                     raise
@@ -895,6 +1324,30 @@ class LocalCodingAgent:
                     exclude_node_ids=frozenset(context.excluded_node_ids),
                 )
                 context.runtime = context.selection.runtime
+
+    @staticmethod
+    def _runtime_attempt_metadata(runtime: ModelRuntime) -> dict[str, Any]:
+        metadata = getattr(runtime, "last_execution_metadata", None)
+        if not isinstance(metadata, dict):
+            return {}
+        allowed = {
+            "runtime_type",
+            "node_id",
+            "model",
+            "request_id",
+            "job_id",
+            "transport",
+            "stream",
+            "mock",
+            "inference_backend",
+            "started_at",
+            "ended_at",
+            "duration_ms",
+            "completion_status",
+            "error_classification",
+            "token_usage",
+        }
+        return {key: metadata[key] for key in allowed if key in metadata}
 
     @staticmethod
     def _sync_runtime_metadata(
@@ -1008,6 +1461,7 @@ class LocalCodingAgent:
         return run_record
 
     def stop(self) -> None:
+        self._active_runtime = None
         self.runtime.shutdown()
 
     @staticmethod

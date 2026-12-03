@@ -21,6 +21,11 @@ class RuntimeRequirements:
     requires_gpu: bool = False
     allow_mock: bool = False
     priority: int = 0
+    node_id: str | None = None
+    runtime_type: str | None = None
+    inference_backend: str | None = None
+    gpu_model: str | None = None
+    endpoint: str | None = None
 
     def __post_init__(self) -> None:
         if self.min_vram_bytes < 0 or self.context_tokens < 0:
@@ -29,6 +34,17 @@ class RuntimeRequirements:
             raise ValueError("max_latency_ms must be greater than zero")
         if not -10 <= self.priority <= 10:
             raise ValueError("runtime priority must be between -10 and 10")
+        if any(
+            value is not None and not value.strip()
+            for value in (
+                self.node_id,
+                self.runtime_type,
+                self.inference_backend,
+                self.gpu_model,
+                self.endpoint,
+            )
+        ):
+            raise ValueError("runtime identity requirements cannot be empty")
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -39,6 +55,11 @@ class RuntimeRequirements:
             "requires_gpu": self.requires_gpu,
             "allow_mock": self.allow_mock,
             "priority": self.priority,
+            "node_id": self.node_id,
+            "runtime_type": self.runtime_type,
+            "inference_backend": self.inference_backend,
+            "gpu_model": self.gpu_model,
+            "endpoint": self.endpoint,
         }
 
 
@@ -308,6 +329,33 @@ def _ineligible_reason(
 ) -> str | None:
     if not snapshot.healthy or snapshot.metrics is None:
         return snapshot.error_classification or "unhealthy"
+    if requirements.node_id is not None and snapshot.node_id != requirements.node_id:
+        return "runtime node does not match the required node"
+    if (
+        requirements.endpoint is not None
+        and snapshot.identity.get("endpoint") != requirements.endpoint
+    ):
+        return "runtime endpoint does not match the required endpoint"
+    if (
+        requirements.runtime_type is not None
+        and snapshot.identity.get("type") != requirements.runtime_type
+    ):
+        return "runtime type does not match the required type"
+    if (
+        requirements.inference_backend is not None
+        and (
+            snapshot.metrics.inference_backend
+            or snapshot.identity.get("backend")
+        )
+        != requirements.inference_backend
+    ):
+        return "inference backend does not match the required backend"
+    if requirements.gpu_model is not None and not any(
+        device.model is not None
+        and requirements.gpu_model.casefold() in device.model.casefold()
+        for device in snapshot.metrics.gpu_devices
+    ):
+        return "GPU model does not match the required GPU"
     metrics = snapshot.metrics
     if requirements.model is not None and requirements.model not in snapshot.models:
         return "requested model is unavailable"

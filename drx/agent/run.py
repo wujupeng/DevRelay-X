@@ -5,13 +5,17 @@ from enum import StrEnum
 
 class AgentRunState(StrEnum):
     CREATED = "created"
+    QUEUED = "queued"
     PREPARING = "preparing"
     RUNNING = "running"
+    MODEL_THINKING = "model_thinking"
+    APPLYING_PATCH = "applying_patch"
     CHANGED = "changed"
     TESTING = "testing"
     TEST_PASS = "test_pass"
     TEST_FAIL = "test_fail"
     ITERATING = "iterating"
+    REPAIRING = "repairing"
     EVIDENCE_COLLECTED = "evidence_collected"
     GATE_PENDING = "gate_pending"
     COMPLETED = "completed"
@@ -21,15 +25,53 @@ class AgentRunState(StrEnum):
 
 
 RUN_TRANSITIONS: dict[AgentRunState, frozenset[AgentRunState]] = {
-    AgentRunState.CREATED: frozenset({AgentRunState.PREPARING, AgentRunState.CANCELLED}),
+    AgentRunState.CREATED: frozenset(
+        {AgentRunState.QUEUED, AgentRunState.PREPARING, AgentRunState.CANCELLED}
+    ),
+    AgentRunState.QUEUED: frozenset(
+        {AgentRunState.PREPARING, AgentRunState.CANCELLED}
+    ),
     AgentRunState.PREPARING: frozenset(
-        {AgentRunState.RUNNING, AgentRunState.BLOCKED, AgentRunState.FAILED}
+        {
+            AgentRunState.RUNNING,
+            AgentRunState.BLOCKED,
+            AgentRunState.FAILED,
+            AgentRunState.CANCELLED,
+        }
     ),
     AgentRunState.RUNNING: frozenset(
-        {AgentRunState.CHANGED, AgentRunState.BLOCKED, AgentRunState.FAILED}
+        {
+            AgentRunState.MODEL_THINKING,
+            AgentRunState.CHANGED,
+            AgentRunState.BLOCKED,
+            AgentRunState.FAILED,
+            AgentRunState.CANCELLED,
+        }
+    ),
+    AgentRunState.MODEL_THINKING: frozenset(
+        {
+            AgentRunState.APPLYING_PATCH,
+            AgentRunState.FAILED,
+            AgentRunState.BLOCKED,
+            AgentRunState.CANCELLED,
+        }
+    ),
+    AgentRunState.APPLYING_PATCH: frozenset(
+        {
+            AgentRunState.MODEL_THINKING,
+            AgentRunState.CHANGED,
+            AgentRunState.FAILED,
+            AgentRunState.BLOCKED,
+            AgentRunState.CANCELLED,
+        }
     ),
     AgentRunState.CHANGED: frozenset(
-        {AgentRunState.TESTING, AgentRunState.BLOCKED, AgentRunState.FAILED}
+        {
+            AgentRunState.TESTING,
+            AgentRunState.BLOCKED,
+            AgentRunState.FAILED,
+            AgentRunState.CANCELLED,
+        }
     ),
     AgentRunState.TESTING: frozenset(
         {
@@ -37,21 +79,43 @@ RUN_TRANSITIONS: dict[AgentRunState, frozenset[AgentRunState]] = {
             AgentRunState.TEST_FAIL,
             AgentRunState.BLOCKED,
             AgentRunState.FAILED,
+            AgentRunState.CANCELLED,
         }
     ),
     AgentRunState.TEST_PASS: frozenset(
-        {AgentRunState.EVIDENCE_COLLECTED, AgentRunState.BLOCKED, AgentRunState.FAILED}
+        {
+            AgentRunState.EVIDENCE_COLLECTED,
+            AgentRunState.BLOCKED,
+            AgentRunState.FAILED,
+            AgentRunState.CANCELLED,
+        }
     ),
     AgentRunState.TEST_FAIL: frozenset(
         {
             AgentRunState.EVIDENCE_COLLECTED,
             AgentRunState.ITERATING,
+            AgentRunState.REPAIRING,
             AgentRunState.BLOCKED,
             AgentRunState.FAILED,
+            AgentRunState.CANCELLED,
         }
     ),
     AgentRunState.ITERATING: frozenset(
-        {AgentRunState.RUNNING, AgentRunState.FAILED, AgentRunState.BLOCKED}
+        {
+            AgentRunState.RUNNING,
+            AgentRunState.FAILED,
+            AgentRunState.BLOCKED,
+            AgentRunState.CANCELLED,
+        }
+    ),
+    AgentRunState.REPAIRING: frozenset(
+        {
+            AgentRunState.MODEL_THINKING,
+            AgentRunState.RUNNING,
+            AgentRunState.FAILED,
+            AgentRunState.BLOCKED,
+            AgentRunState.CANCELLED,
+        }
     ),
     AgentRunState.EVIDENCE_COLLECTED: frozenset({AgentRunState.GATE_PENDING}),
     AgentRunState.GATE_PENDING: frozenset(

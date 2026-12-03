@@ -2,12 +2,14 @@
 
 from collections.abc import Mapping
 
-
 _FILE_READ_SCHEMA = {
     "type": "function",
     "function": {
         "name": "file_read",
-        "description": "Read the content of a file inside the workspace.",
+        "description": (
+            "Read a workspace file. Returns JSON with its UTF-8 content and "
+            "the SHA-256 digest of the exact on-disk bytes."
+        ),
         "parameters": {
             "type": "object",
             "properties": {
@@ -32,8 +34,12 @@ _FILE_WRITE_SCHEMA = {
             "properties": {
                 "path": {"type": "string"},
                 "content": {"type": "string"},
+                "expected_sha256": {
+                    "type": ["string", "null"],
+                    "pattern": "^[a-f0-9]{64}$",
+                },
             },
-            "required": ["path", "content"],
+            "required": ["path", "content", "expected_sha256"],
             "additionalProperties": False,
         },
     },
@@ -50,8 +56,17 @@ _FILE_EDIT_SCHEMA = {
                 "path": {"type": "string"},
                 "old_string": {"type": "string"},
                 "new_string": {"type": "string"},
+                "expected_sha256": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$",
+                },
             },
-            "required": ["path", "old_string", "new_string"],
+            "required": [
+                "path",
+                "old_string",
+                "new_string",
+                "expected_sha256",
+            ],
             "additionalProperties": False,
         },
     },
@@ -91,12 +106,89 @@ _SEARCH_SCHEMA = {
     },
 }
 
+_FILE_DELETE_SCHEMA = {
+    "type": "function",
+    "function": {
+        "name": "file_delete",
+        "description": "Delete a file inside the workspace after a hash check.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string"},
+                "expected_sha256": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$",
+                },
+            },
+            "required": ["path", "expected_sha256"],
+            "additionalProperties": False,
+        },
+    },
+}
+
+_LIST_FILES_SCHEMA = {
+    "type": "function",
+    "function": {
+        "name": "list_files",
+        "description": "List files inside the workspace or a workspace subdirectory.",
+        "parameters": {
+            "type": "object",
+            "properties": {"path": {"type": "string"}},
+            "additionalProperties": False,
+        },
+    },
+}
+
+_RUN_TEST_SCHEMA = {
+    "type": "function",
+    "function": {
+        "name": "run_test",
+        "description": "Run the configured test suite in the isolated workspace.",
+        "parameters": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": False,
+        },
+    },
+}
+
+_GIT_STATUS_SCHEMA = {
+    "type": "function",
+    "function": {
+        "name": "git_status",
+        "description": "Read the real Git working-tree status.",
+        "parameters": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": False,
+        },
+    },
+}
+
+_GIT_DIFF_SCHEMA = {
+    "type": "function",
+    "function": {
+        "name": "git_diff",
+        "description": "Read the real Git diff for the isolated workspace.",
+        "parameters": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": False,
+        },
+    },
+}
+
 _ALL_SCHEMAS = (
     _FILE_READ_SCHEMA,
     _FILE_WRITE_SCHEMA,
     _FILE_EDIT_SCHEMA,
+    _FILE_DELETE_SCHEMA,
+    _LIST_FILES_SCHEMA,
     _BASH_EXEC_SCHEMA,
     _SEARCH_SCHEMA,
+    _RUN_TEST_SCHEMA,
+    _GIT_STATUS_SCHEMA,
+    _GIT_DIFF_SCHEMA,
 )
 
 

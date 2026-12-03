@@ -4,7 +4,7 @@ import pytest
 
 from drx.agent.config import IterationConfig
 from drx.agent.feedback import FailureFeedbackBuilder
-from drx.agent.iteration import IterationLoop, MAX_HARD_ITERATION_LIMIT
+from drx.agent.iteration import MAX_HARD_ITERATION_LIMIT, IterationLoop
 from drx.agent.run import AgentRun, AgentRunState
 
 
@@ -58,8 +58,17 @@ class TestFailureFeedbackBuilder:
             failed_tests_output="AssertionError: expected 5 got 3",
             current_diff="diff --git a/foo b/foo",
             iteration_index=2,
+            test_command=("python", "-m", "pytest", "-q"),
+            exit_code=1,
+            stdout="assert 3 == 5",
+            stderr="",
+            current_code="def add(): return 3",
         )
         assert "<iteration>2</iteration>" in feedback
+        assert "<test_command>python -m pytest -q</test_command>" in feedback
+        assert "<exit_code>1</exit_code>" in feedback
+        assert "assert 3 == 5" in feedback
+        assert "def add(): return 3" in feedback
         assert "AssertionError" in feedback
         assert "previous_diff" in feedback
 

@@ -20,11 +20,13 @@ class FakeRuntime:
         model: str = "qwen2.5-coder:3b",
         healthy: bool = True,
         metrics: RuntimeMetrics | None = None,
+        endpoint: str = "http://127.0.0.1:11434",
     ) -> None:
         self.node_id = node_id
         self.runtime_type = runtime_type
         self.model = model
         self.healthy = healthy
+        self.endpoint = endpoint
         self._metrics = metrics or RuntimeMetrics(
             mock=False,
             inference_backend="ollama",
@@ -35,7 +37,7 @@ class FakeRuntime:
         return {
             "type": self.runtime_type,
             "node_id": self.node_id,
-            "endpoint": "http://127.0.0.1:11434",
+            "endpoint": self.endpoint,
             "model": self.model,
             "mock": self._metrics.mock,
             "backend": self._metrics.inference_backend,
@@ -150,6 +152,100 @@ def test_scheduler_does_not_invent_unknown_context_capacity() -> None:
 
     with pytest.raises(NoRuntimeAvailableError, match="context capacity is unknown"):
         scheduler.select(RuntimeRequirements(context_tokens=4096))
+
+
+def test_scheduler_honors_exact_production_runtime_identity() -> None:
+    target = FakeRuntime(
+        "Node-002",
+        runtime_type="remote_gpu",
+        endpoint="https://192.168.2.2:8765",
+        metrics=RuntimeMetrics(
+            gpu_devices=(GpuDeviceMetrics(vendor="NVIDIA", model="RTX A400"),),
+            model_inventory=("qwen2.5-coder:3b",),
+            mock=False,
+            inference_backend="ollama",
+        ),
+    )
+    alternate = FakeRuntime("local-gpu")
+    scheduler = RuntimeScheduler([alternate, target])
+
+    selected = scheduler.select(
+        RuntimeRequirements(
+            model="qwen2.5-coder:3b",
+            requires_gpu=True,
+            node_id="Node-002",
+            runtime_type="remote_gpu",
+            inference_backend="ollama",
+            gpu_model="RTX A400",
+            endpoint="https://192.168.2.2:8765",
+        )
+    )
+
+    assert selected.node_id == "Node-002"
+    assert selected.identity["type"] == "remote_gpu"
+    assert selected.metrics.inference_backend == "ollama"
+
+
+def test_scheduler_blocks_when_required_gpu_model_is_not_reported() -> None:
+    runtime = FakeRuntime(
+        "Node-002",
+        runtime_type="remote_gpu",
+        metrics=RuntimeMetrics(
+            gpu_devices=(GpuDeviceMetrics(vendor="NVIDIA", model="RTX A100"),),
+            model_inventory=("qwen2.5-coder:3b",),
+            mock=False,
+            inference_backend="ollama",
+        ),
+    )
+
+    with pytest.raises(NoRuntimeAvailableError, match="required GPU"):
+        RuntimeScheduler([runtime]).select(
+            RuntimeRequirements(
+                model="qwen2.5-coder:3b",
+                node_id="Node-002",
+                runtime_type="remote_gpu",
+                inference_backend="ollama",
+                gpu_model="RTX A400",
+            )
+        )
+
+
+@pytest.mark.parametrize(
+    ("node_id", "runtime_type", "backend", "reason"),
+    [
+        ("Node-003", "remote_gpu", "ollama", "required node"),
+        ("Node-002", "local_gpu", "ollama", "required type"),
+        ("Node-002", "remote_gpu", "mock", "required backend"),
+    ],
+)
+def test_scheduler_blocks_runtime_that_does_not_match_exact_identity(
+    node_id: str,
+    runtime_type: str,
+    backend: str,
+    reason: str,
+) -> None:
+    runtime = FakeRuntime(
+        node_id,
+        runtime_type=runtime_type,
+        metrics=RuntimeMetrics(
+            gpu_devices=(GpuDeviceMetrics(vendor="NVIDIA", model="RTX A400"),),
+            model_inventory=("qwen2.5-coder:3b",),
+            mock=False,
+            inference_backend="ollama",
+        ),
+    )
+    scheduler = RuntimeScheduler([runtime])
+
+    with pytest.raises(NoRuntimeAvailableError, match=reason):
+        scheduler.select(
+            RuntimeRequirements(
+                model="qwen2.5-coder:3b",
+                requires_gpu=True,
+                node_id="Node-002",
+                runtime_type="remote_gpu",
+                inference_backend="ollama" if backend != "mock" else backend,
+            )
+        )
 
 
 def test_scheduler_registry_supports_dynamic_registration_and_safe_evidence() -> None:

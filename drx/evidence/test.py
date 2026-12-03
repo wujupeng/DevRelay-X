@@ -15,5 +15,11 @@ class TestEvidence:
     passed: bool
     timed_out: bool = False
 
+    @property
+    def failed(self) -> bool:
+        return not self.passed
+
     def to_dict(self) -> dict[str, object]:
-        return asdict(self)
+        payload = asdict(self)
+        payload["failed"] = self.failed
+        return payload

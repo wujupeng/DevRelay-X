@@ -1,4 +1,5 @@
 import difflib
+import hashlib
 import json
 import secrets
 import shutil
@@ -17,8 +18,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from drx.agent.config import TestConfig
-from drx.agent.local import LocalCodingAgent
+from drx.agent.config import IterationConfig, TestConfig
+from drx.agent.local import AgentRunFailure, LocalCodingAgent
 from drx.agent.run import AgentRunState
 from drx.evidence.test import TestEvidence
 from drx.git.service import GitService
@@ -30,8 +31,13 @@ from drx.models.task import TaskRecord
 from drx.policy.engine import PolicyEngine
 from drx.runtime.config import RuntimeConfig
 from drx.runtime.factory import RuntimeFactory
+from drx.runtime.fixture import FixtureRuntime as CodingFixtureRuntime
 from drx.runtime.scheduler import RuntimeRequirements, RuntimeScheduler
-from drx.runtime.types import GenerationResult, Message, RuntimeMetrics
+from drx.runtime.types import (
+    GenerationResult,
+    Message,
+    RuntimeMetrics,
+)
 from drx.storage.database import create_database
 from drx.workspace.manager import WorkspaceManager
 
@@ -174,6 +180,30 @@ def test_policy_denial_prevents_runtime_generation(
     assert database_session.get(TaskRecord, "calculator-task").status == "blocked"
 
 
+def test_cancel_run_signals_runtime_and_stops_following_steps(
+    tmp_path: Path,
+) -> None:
+    runtime = CodingFixtureRuntime(["unused"])
+    agent = LocalCodingAgent(
+        agent_id="fixture-coding-agent",
+        name="Fixture Coding Agent",
+        runtime=runtime,
+        workspace_manager=WorkspaceManager(
+            tmp_path / "workspaces",
+            control_repository=tmp_path / "control",
+        ),
+    )
+    agent._active_run_id = "run-1"
+    agent._active_runtime = runtime
+
+    assert agent.cancel_run("unknown-run") is False
+    assert agent.cancel_run("run-1") is True
+    assert runtime.last_execution_metadata["completion_status"] == "cancelled"
+    with pytest.raises(AgentRunFailure) as error:
+        agent._check_cancelled("G3_EXECUTION")
+    assert error.value.state is AgentRunState.CANCELLED
+
+
 def test_database_rejects_task_state_transition_bypass(
     tmp_path: Path, database_session: Session
 ) -> None:
@@ -190,6 +220,208 @@ def test_database_rejects_task_state_transition_bypass(
             text("UPDATE tasks SET status = 'implemented' WHERE id = 'calculator-task'")
         )
     database_session.rollback()
+
+
+def test_fixture_coding_run_repairs_failure_and_passes_g0_g6(
+    tmp_path: Path,
+    database_session: Session,
+) -> None:
+    repository = tmp_path / "calculator"
+    shutil.copytree(Path(__file__).parents[1] / "fixtures" / "coding-loop", repository)
+    _make_git_repository(repository)
+    _create_task(
+        database_session,
+        repository,
+        objective="Implement multiply(left, right) and add a test proving 2 * 3 is 6.",
+        acceptance_criteria=["multiply returns the product", "the test suite passes"],
+    )
+    initial_source = subprocess.run(
+        ["git", "show", "HEAD:src/calculator.py"],
+        cwd=repository,
+        check=True,
+        capture_output=True,
+    ).stdout
+    wrong_source = initial_source.replace(
+        b"# TODO: implement multiply.",
+        b"def multiply(left: int, right: int) -> int:\n    return left + right",
+    )
+    initial_test = subprocess.run(
+        ["git", "show", "HEAD:tests/test_calculator.py"],
+        cwd=repository,
+        check=True,
+        capture_output=True,
+    ).stdout
+    expanded_test = (
+        b"from src.calculator import add, multiply\n\n\n"
+        b"def test_add() -> None:\n"
+        b"    assert add(2, 3) == 5\n\n\n"
+        b"def test_multiply() -> None:\n"
+        b"    assert multiply(2, 3) == 6, 'expected 6'\n"
+    )
+    context_response = {
+        "actions": [
+            {"tool": "list_files", "arguments": {}},
+            {"tool": "read_file", "arguments": {"path": "src/calculator.py"}},
+            {"tool": "search_files", "arguments": {"pattern": "multiply"}},
+        ],
+        "complete": False,
+        "summary": "Inspect the project source and tests",
+    }
+    first_response = {
+        "actions": [
+            {
+                "tool": "edit_file",
+                "arguments": {
+                    "path": "src/calculator.py",
+                    "old_string": "# TODO: implement multiply.",
+                    "new_string": (
+                        "def multiply(left: int, right: int) -> int:\n"
+                        "    return left + right"
+                    ),
+                    "expected_sha256": hashlib.sha256(initial_source).hexdigest(),
+                },
+            },
+            {
+                "tool": "edit_file",
+                "arguments": {
+                    "path": "tests/test_calculator.py",
+                    "old_string": initial_test.decode("utf-8"),
+                    "new_string": expanded_test.decode("utf-8"),
+                    "expected_sha256": hashlib.sha256(initial_test).hexdigest(),
+                },
+            },
+        ],
+        "complete": True,
+        "summary": "Add multiply and its regression test",
+    }
+    repair_response = {
+        "actions": [
+            {
+                "tool": "edit_file",
+                "arguments": {
+                    "path": "src/calculator.py",
+                    "old_string": (
+                        "def multiply(left: int, right: int) -> int:\n"
+                        "    return left + right"
+                    ),
+                    "new_string": (
+                        "def multiply(left: int, right: int) -> int:\n"
+                        "    return left * right"
+                    ),
+                    "expected_sha256": hashlib.sha256(wrong_source).hexdigest(),
+                },
+            }
+        ],
+        "complete": True,
+        "summary": "Fix multiply to return the product",
+    }
+    runtime = CodingFixtureRuntime(
+        [
+            json.dumps(context_response),
+            json.dumps(first_response),
+            json.dumps(repair_response),
+        ]
+    )
+    scheduler = RuntimeScheduler([runtime])
+    agent = LocalCodingAgent(
+        agent_id="fixture-coding-agent",
+        name="Fixture Coding Agent",
+        runtime=scheduler,
+        workspace_manager=WorkspaceManager(
+            tmp_path / "workspaces",
+            control_repository=tmp_path / "control",
+        ),
+        test_config=TestConfig(framework="pytest", timeout_seconds=30),
+        iteration_config=IterationConfig(enabled=True, max_iterations=5),
+        policy_engine=_allow_high_risk_actions(),
+        runtime_requirements=RuntimeRequirements(
+            model=runtime.model_id,
+            allow_mock=True,
+        ),
+        structured_actions=True,
+    )
+
+    result = agent.execute(database_session, "calculator-task")
+    persisted_run = database_session.get(RunRecord, result.run_id)
+    persisted_task = database_session.get(TaskRecord, "calculator-task")
+
+    assert result.state is AgentRunState.COMPLETED, (
+        result.evidence["failure_reason"],
+        json.dumps(
+            result.evidence["runtime_metadata"].get("coding_actions"),
+            sort_keys=True,
+        ),
+    )
+    assert result.gate_decision == "pass"
+    assert result.evidence["verification_digest"]
+    assert result.evidence["runtime_metadata"]["runtime_type"] == "fixture"
+    assert result.evidence["runtime_metadata"]["mock"] is True
+    assert result.evidence["runtime_metadata"]["inference_backend"] == "fixture"
+    assert {
+        "queued",
+        "model_thinking",
+        "applying_patch",
+        "test_fail",
+        "repairing",
+        "completed",
+    }.issubset(set(result.evidence["state_transitions"]))
+    actions = result.evidence["runtime_metadata"]["coding_actions"]
+    assert [action["tool"] for action in actions] == [
+        "list_files",
+        "read_file",
+        "search_files",
+        "edit_file",
+        "edit_file",
+        "edit_file",
+    ]
+    assert all(action["status"] == "applied" for action in actions)
+    assert "sha256" in runtime.prompts[1]
+    assert hashlib.sha256(initial_source).hexdigest() in runtime.prompts[1]
+    assert "README.md" in runtime.prompts[1]
+    assert "expected 6" in runtime.prompts[2].lower()
+    assert "assert 5 == 6" in runtime.prompts[2]
+    assert "pytest" in runtime.prompts[2]
+    assert "return left + right" in runtime.prompts[2]
+    assert result.evidence["test_exit_code"] == 0
+    assert "2 passed" in result.evidence["test_stdout"]
+    artifacts = result.evidence["artifacts"]
+    assert set(artifacts) == {
+        "run.json",
+        "runtime.json",
+        "model.json",
+        "actions.json",
+        "tests.json",
+        "git-status.txt",
+        "git-diff.patch",
+        "timeline.json",
+    }
+    assert artifacts["run.json"]["workspace_id"] == f"run-{result.run_id}"
+    assert artifacts["run.json"]["iteration_count"] == 1
+    assert artifacts["model.json"]["model"] == runtime.model_id
+    assert artifacts["runtime.json"]["mock"] is True
+    assert artifacts["tests.json"]["passed"] is True
+    assert [
+        (run["iteration"], run["passed"])
+        for run in artifacts["tests.json"]["runs"]
+    ] == [(0, False), (1, True)]
+    assert artifacts["git-diff.patch"] == result.evidence["diff"]
+    assert artifacts["timeline.json"]["transitions"] == result.evidence[
+        "state_transitions"
+    ]
+    assert "src/calculator.py" in result.evidence["changed_files"]
+    assert "tests/test_calculator.py" in result.evidence["changed_files"]
+    assert "return left * right" in result.evidence["diff"]
+    assert "+    return left + right" not in result.evidence["diff"]
+    assert persisted_run is not None
+    assert persisted_run.status == AgentRunState.COMPLETED.value
+    assert persisted_run.model == runtime.model_id
+    assert persisted_run.workspace_id == f"run-{result.run_id}"
+    assert persisted_run.created_at is not None
+    assert persisted_run.finished_at is not None
+    assert persisted_run.max_iterations == 5
+    assert persisted_run.iteration_count == 1
+    assert persisted_task is not None
+    assert persisted_task.status == "pass"
 
 
 @pytest.fixture
@@ -209,7 +441,13 @@ def database_session(tmp_path: Path) -> Iterator[Session]:
         engine.dispose()
 
 
-def _create_task(session: Session, repository: Path) -> None:
+def _create_task(
+    session: Session,
+    repository: Path,
+    *,
+    objective: str = "Implement missing add and subtract functions.",
+    acceptance_criteria: list[str] | None = None,
+) -> None:
     session.add(
         ProjectRecord(
             id="calculator-project",
@@ -234,9 +472,10 @@ def _create_task(session: Session, repository: Path) -> None:
             id="calculator-task",
             requirement_id="calculator-requirement",
             title="Implement calculator functions",
-            objective="Implement missing add and subtract functions.",
+            objective=objective,
             acceptance_criteria_json=json.dumps(
-                ["add returns the sum", "subtract returns the difference"]
+                acceptance_criteria
+                or ["add returns the sum", "subtract returns the difference"]
             ),
         )
     )

@@ -58,14 +58,19 @@ def _upgrade_existing_database(bind: Engine) -> None:
         },
         "runs": {
             "runtime_id": "VARCHAR(200) NOT NULL DEFAULT ''",
+            "model": "VARCHAR(200) NOT NULL DEFAULT ''",
+            "workspace_id": "VARCHAR(64) NOT NULL DEFAULT ''",
             "workspace": "VARCHAR(1000) NOT NULL DEFAULT ''",
+            "created_at": "DATETIME",
             "started_at": "DATETIME",
+            "finished_at": "DATETIME",
             "ended_at": "DATETIME",
             "initial_commit": "VARCHAR(64) NOT NULL DEFAULT ''",
             "final_commit": "VARCHAR(64) NOT NULL DEFAULT ''",
             "evidence_json": "TEXT NOT NULL DEFAULT '{}'",
             "failure_reason": "TEXT NOT NULL DEFAULT ''",
             "iteration_count": "INTEGER NOT NULL DEFAULT 0",
+            "max_iterations": "INTEGER NOT NULL DEFAULT 0",
             "subtask_id": "VARCHAR(64)",
         },
         "evidence": {
@@ -143,11 +148,11 @@ def _create_task_status_trigger(bind: Engine) -> None:
                     OR (OLD.status = 'in_progress' AND NEW.status IN
                         ('implemented', 'fail', 'blocked', 'cancelled'))
                     OR (OLD.status = 'implemented' AND NEW.status IN
-                        ('verifying', 'fail', 'blocked'))
+                        ('verifying', 'fail', 'blocked', 'cancelled'))
                     OR (OLD.status = 'verifying' AND NEW.status IN
-                        ('reviewing', 'fail', 'blocked'))
+                        ('reviewing', 'fail', 'blocked', 'cancelled'))
                     OR (OLD.status = 'reviewing' AND NEW.status IN
-                        ('verifying', 'fail', 'blocked'))
+                        ('verifying', 'fail', 'blocked', 'cancelled'))
                     OR (
                         OLD.status = 'verifying'
                         AND NEW.status = 'pass'

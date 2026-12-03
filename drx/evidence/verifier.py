@@ -186,6 +186,8 @@ class EvidenceVerifier:
             or test_evidence.tests_run <= 0
             or evidence.test_exit_code != test_evidence.exit_code
             or evidence.test_command != test_evidence.command
+            or evidence.test_passed != test_evidence.passed
+            or evidence.tests_run != test_evidence.tests_run
             or evidence.test_stdout != test_evidence.stdout
             or evidence.test_stderr != test_evidence.stderr
             or evidence.test_output
@@ -293,7 +295,6 @@ class EvidenceVerifier:
                 cwd=repository,
                 check=False,
                 capture_output=True,
-                text=True,
                 timeout=30,
                 env=git_environment(),
             )
@@ -305,7 +306,7 @@ class EvidenceVerifier:
             raise EvidenceVerificationError(
                 "workspace Git evidence failed independent verification"
             )
-        return result.stdout.strip()
+        return result.stdout.decode("utf-8", errors="replace").strip()
 
     @staticmethod
     def _digest(value: object) -> str:

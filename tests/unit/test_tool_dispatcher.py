@@ -1,6 +1,8 @@
 """Unit tests for tool schema registry, dispatcher, and executors (T11~T15)."""
 
+import hashlib
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -23,12 +25,22 @@ from drx.tools.schema import ToolSchemaRegistry
 
 
 class TestToolSchemaRegistry:
-    def test_schemas_returns_five_tools(self) -> None:
+    def test_schemas_returns_registered_tools(self) -> None:
         registry = ToolSchemaRegistry()
         schemas = registry.schemas()
-        assert len(schemas) == 5
         names = {s["function"]["name"] for s in schemas}
-        assert names == {"file_read", "file_write", "file_edit", "bash_exec", "search"}
+        assert names == {
+            "file_read",
+            "file_write",
+            "file_edit",
+            "file_delete",
+            "list_files",
+            "bash_exec",
+            "search",
+            "run_test",
+            "git_status",
+            "git_diff",
+        }
 
     def test_get_returns_schema_by_name(self) -> None:
         registry = ToolSchemaRegistry()
@@ -43,7 +55,16 @@ class TestToolSchemaRegistry:
     def test_names_returns_all_tool_names(self) -> None:
         registry = ToolSchemaRegistry()
         assert set(registry.names()) == {
-            "file_read", "file_write", "file_edit", "bash_exec", "search"
+            "file_read",
+            "file_write",
+            "file_edit",
+            "file_delete",
+            "list_files",
+            "bash_exec",
+            "search",
+            "run_test",
+            "git_status",
+            "git_diff",
         }
 
 
@@ -77,11 +98,15 @@ class TestCommandBlacklist:
 
 class TestFileReadExecutor:
     def test_read_existing_file(self, tmp_path: Path) -> None:
-        (tmp_path / "test.py").write_text("print('hello')", encoding="utf-8")
+        original = b"print('hello')\r\npassword=private-value\r\n"
+        (tmp_path / "test.py").write_bytes(original)
         executor = FileReadExecutor()
         result = executor.execute({"path": "test.py"}, workspace=tmp_path)
+        payload = json.loads(result.output)
         assert result.success is True
-        assert "hello" in result.output
+        assert "print('hello')" in payload["content"]
+        assert "private-value" not in payload["content"]
+        assert payload["sha256"] == hashlib.sha256(original).hexdigest()
 
     def test_read_nonexistent_raises(self, tmp_path: Path) -> None:
         executor = FileReadExecutor()
@@ -111,7 +136,12 @@ class TestFileWriteExecutor:
     def test_write_new_file(self, tmp_path: Path) -> None:
         executor = FileWriteExecutor()
         result = executor.execute(
-            {"path": "new.py", "content": "x = 1"}, workspace=tmp_path
+            {
+                "path": "new.py",
+                "content": "x = 1",
+                "expected_sha256": None,
+            },
+            workspace=tmp_path,
         )
         assert result.success is True
         assert (tmp_path / "new.py").read_text(encoding="utf-8") == "x = 1"
@@ -120,14 +150,20 @@ class TestFileWriteExecutor:
         executor = FileWriteExecutor()
         with pytest.raises(PathViolationError):
             executor.execute(
-                {"path": "id_rsa", "content": "key"}, workspace=tmp_path
+                {"path": "id_rsa", "content": "key", "expected_sha256": None},
+                workspace=tmp_path,
             )
 
     def test_path_escape_raises(self, tmp_path: Path) -> None:
         executor = FileWriteExecutor()
         with pytest.raises(PathViolationError):
             executor.execute(
-                {"path": "../../evil.py", "content": "x"}, workspace=tmp_path
+                {
+                    "path": "../../evil.py",
+                    "content": "x",
+                    "expected_sha256": None,
+                },
+                workspace=tmp_path,
             )
 
 
@@ -136,7 +172,14 @@ class TestFileEditExecutor:
         (tmp_path / "code.py").write_text("x = 1\ny = 2", encoding="utf-8")
         executor = FileEditExecutor()
         result = executor.execute(
-            {"path": "code.py", "old_string": "x = 1", "new_string": "x = 42"},
+            {
+                "path": "code.py",
+                "old_string": "x = 1",
+                "new_string": "x = 42",
+                "expected_sha256": hashlib.sha256(
+                    (tmp_path / "code.py").read_bytes()
+                ).hexdigest(),
+            },
             workspace=tmp_path,
         )
         assert result.success is True
@@ -147,7 +190,14 @@ class TestFileEditExecutor:
         executor = FileEditExecutor()
         with pytest.raises(ToolExecutionError, match="not found"):
             executor.execute(
-                {"path": "code.py", "old_string": "z = 9", "new_string": "z = 0"},
+                {
+                    "path": "code.py",
+                    "old_string": "z = 9",
+                    "new_string": "z = 0",
+                    "expected_sha256": hashlib.sha256(
+                        (tmp_path / "code.py").read_bytes()
+                    ).hexdigest(),
+                },
                 workspace=tmp_path,
             )
 
@@ -156,7 +206,14 @@ class TestFileEditExecutor:
         executor = FileEditExecutor()
         with pytest.raises(ToolExecutionError, match="matches 2 times"):
             executor.execute(
-                {"path": "code.py", "old_string": "x = 1", "new_string": "x = 2"},
+                {
+                    "path": "code.py",
+                    "old_string": "x = 1",
+                    "new_string": "x = 2",
+                    "expected_sha256": hashlib.sha256(
+                        (tmp_path / "code.py").read_bytes()
+                    ).hexdigest(),
+                },
                 workspace=tmp_path,
             )
 
@@ -204,6 +261,11 @@ class TestToolDispatcher:
                     "tool-file-read",
                     "tool-file-write",
                     "tool-file-edit",
+                    "tool-file-delete",
+                    "tool-list-files",
+                    "tool-run-test",
+                    "tool-git-status",
+                    "tool-git-diff",
                     "tool-bash-exec",
                     "tool-search",
                 )
@@ -239,6 +301,116 @@ class TestToolDispatcher:
         with pytest.raises(PathViolationError):
             dispatcher.dispatch(call, workspace=tmp_path, iteration_id="it-1", run_id="run-1")
 
+    def test_dispatch_list_search_and_delete(self, tmp_path: Path) -> None:
+        target = tmp_path / "source.py"
+        target.write_text("multiply = 6\n", encoding="utf-8")
+        dispatcher = self._make_dispatcher()
+
+        listing = dispatcher.dispatch(
+            ToolCall(id="tc-list", name="list_files", arguments="{}"),
+            workspace=tmp_path,
+            iteration_id="it-1",
+            run_id="run-1",
+        )
+        search = dispatcher.dispatch(
+            ToolCall(
+                id="tc-search",
+                name="search",
+                arguments=json.dumps({"pattern": "multiply"}),
+            ),
+            workspace=tmp_path,
+            iteration_id="it-1",
+            run_id="run-1",
+        )
+        deleted = dispatcher.dispatch(
+            ToolCall(
+                id="tc-delete",
+                name="file_delete",
+                arguments=json.dumps(
+                    {
+                        "path": "source.py",
+                        "expected_sha256": hashlib.sha256(
+                            target.read_bytes()
+                        ).hexdigest(),
+                    }
+                ),
+            ),
+            workspace=tmp_path,
+            iteration_id="it-1",
+            run_id="run-1",
+        )
+
+        assert listing.output == "source.py"
+        assert "source.py:1:multiply = 6" in search.output
+        assert deleted.success is True
+        assert not target.exists()
+
+    def test_dispatch_run_test_returns_structured_result(self, tmp_path: Path) -> None:
+        tests = tmp_path / "tests"
+        tests.mkdir()
+        (tests / "test_value.py").write_text(
+            "def test_value():\n    assert 2 + 2 == 4\n",
+            encoding="utf-8",
+        )
+        dispatcher = self._make_dispatcher()
+        result = dispatcher.dispatch(
+            ToolCall(id="tc-test", name="run_test", arguments="{}"),
+            workspace=tmp_path,
+            iteration_id="it-1",
+            run_id="run-1",
+            passed_gates=frozenset(
+                {"G0_ENVIRONMENT", "G1_WORKSPACE", "G2_TASK", "G3_EXECUTION"}
+            ),
+        )
+
+        evidence = json.loads(result.output)
+        assert result.success is True
+        assert evidence["command"][-2:] == ["pytest", "-q"]
+        assert evidence["exit_code"] == 0
+        assert evidence["passed"] is True
+        assert evidence["tests_run"] == 1
+
+    def test_dispatch_git_status_and_diff_are_real(self, tmp_path: Path) -> None:
+        tracked = tmp_path / "tracked.py"
+        tracked.write_text("value = 1\n", encoding="utf-8")
+        subprocess.run(["git", "init"], cwd=tmp_path, check=True, capture_output=True)
+        subprocess.run(
+            ["git", "config", "user.name", "DevRelay Test"],
+            cwd=tmp_path,
+            check=True,
+        )
+        subprocess.run(
+            ["git", "config", "user.email", "devrelay-test@example.invalid"],
+            cwd=tmp_path,
+            check=True,
+        )
+        subprocess.run(["git", "add", "tracked.py"], cwd=tmp_path, check=True)
+        subprocess.run(
+            ["git", "commit", "-m", "initial"],
+            cwd=tmp_path,
+            check=True,
+            capture_output=True,
+        )
+        tracked.write_text("value = 2\n", encoding="utf-8")
+        dispatcher = self._make_dispatcher()
+
+        status = dispatcher.dispatch(
+            ToolCall(id="tc-status", name="git_status", arguments="{}"),
+            workspace=tmp_path,
+            iteration_id="it-1",
+            run_id="run-1",
+        )
+        diff = dispatcher.dispatch(
+            ToolCall(id="tc-diff", name="git_diff", arguments="{}"),
+            workspace=tmp_path,
+            iteration_id="it-1",
+            run_id="run-1",
+        )
+
+        assert "M tracked.py" in status.output
+        assert "-value = 1" in diff.output
+        assert "+value = 2" in diff.output
+
     def test_dispatch_blacklisted_bash_raises(self, tmp_path: Path) -> None:
         dispatcher = self._make_dispatcher()
         call = ToolCall(
@@ -255,6 +427,19 @@ class TestToolDispatcher:
                 }),
             )
 
-    def test_schemas_returns_five_tools(self) -> None:
+    def test_schemas_returns_all_registered_tools(self) -> None:
         dispatcher = self._make_dispatcher()
-        assert len(dispatcher.schemas()) == 5
+        assert {
+            schema["function"]["name"] for schema in dispatcher.schemas()
+        } == {
+            "file_read",
+            "file_write",
+            "file_edit",
+            "file_delete",
+            "list_files",
+            "bash_exec",
+            "search",
+            "run_test",
+            "git_status",
+            "git_diff",
+        }

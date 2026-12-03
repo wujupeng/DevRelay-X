@@ -79,6 +79,8 @@ def _insert_passing_records(session: Session, *, issue_signature: bool) -> None:
         agent_id="authority-agent",
         status="completed",
         runtime_id="test-runtime",
+        model="test-model",
+        workspace_id="authority-workspace",
         workspace="managed-workspace",
         initial_commit="a" * 40,
         final_commit="b" * 40,
@@ -139,9 +141,9 @@ def _insert_passing_records(session: Session, *, issue_signature: bool) -> None:
     session.execute(
         text(
             "INSERT INTO runs "
-            "(id, task_id, agent_id, status, runtime_id, workspace, started_at, "
+            "(id, task_id, agent_id, status, runtime_id, model, workspace_id, workspace, started_at, "
             "ended_at, initial_commit, final_commit, evidence_json, failure_reason) "
-            "VALUES (:id, :task_id, :agent_id, :status, :runtime_id, :workspace, "
+            "VALUES (:id, :task_id, :agent_id, :status, :runtime_id, :model, :workspace_id, :workspace, "
             ":started_at, :ended_at, :initial_commit, :final_commit, :evidence_json, "
             ":failure_reason)"
         ),
@@ -151,6 +153,8 @@ def _insert_passing_records(session: Session, *, issue_signature: bool) -> None:
             "agent_id": run.agent_id,
             "status": run.status,
             "runtime_id": run.runtime_id,
+            "model": run.model,
+            "workspace_id": run.workspace_id,
             "workspace": run.workspace,
             "started_at": None,
             "ended_at": None,

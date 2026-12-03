@@ -341,6 +341,62 @@ def test_agent_run_passes_configured_iteration_settings(
     assert captured["iteration_config"].max_iterations == 3
 
 
+def test_agent_run_coding_loop_uses_generic_configured_runtime(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    config_path = tmp_path / "config.yaml"
+    write_local_config(config_path)
+    captured: dict[str, Any] = {}
+
+    class SessionStub:
+        def __enter__(self) -> "SessionStub":
+            return self
+
+        def __exit__(self, *_args: object) -> None:
+            return None
+
+    class AgentStub:
+        def __init__(self, **kwargs: Any) -> None:
+            captured.update(kwargs)
+
+        def execute(self, *_args: object, **_kwargs: Any) -> SimpleNamespace:
+            return SimpleNamespace(
+                run_id="run-id",
+                state=SimpleNamespace(value="completed"),
+                gate_decision="pass",
+                evidence={},
+            )
+
+        def stop(self) -> None:
+            return None
+
+    from drx.runtime.factory import RuntimeFactory
+
+    monkeypatch.setattr(cli, "create_database", lambda: None)
+    monkeypatch.setattr(cli, "SessionLocal", lambda: SessionStub())
+    monkeypatch.setattr(cli, "_control_repository_root", lambda: tmp_path)
+    monkeypatch.setattr(cli, "LocalCodingAgent", AgentStub)
+    monkeypatch.setattr(
+        RuntimeFactory,
+        "create_scheduler",
+        lambda *_args, **_kwargs: CliRuntime(),
+    )
+
+    result = runner.invoke(
+        cli.app,
+        ["agent", "run", "task-id", "--config", str(config_path), "--coding-loop"],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert captured["structured_actions"] is True
+    assert captured["runtime_requirements"].model == "local-model"
+    assert captured["runtime_requirements"].node_id is None
+    assert captured["runtime_requirements"].endpoint is None
+    assert captured["iteration_config"].enabled is True
+    assert captured["iteration_config"].max_iterations == 5
+
+
 def test_agent_capabilities_allow_configured_iteration_retry(
     tmp_path: Path,
 ) -> None:
@@ -362,3 +418,10 @@ def test_agent_capabilities_allow_configured_iteration_retry(
     )
 
     assert result.allowed is True
+    assert {
+        "tool-file-delete",
+        "tool-list-files",
+        "tool-run-test",
+        "tool-git-status",
+        "tool-git-diff",
+    }.issubset(set(agent.capabilities().ids()))

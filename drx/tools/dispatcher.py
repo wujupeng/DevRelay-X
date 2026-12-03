@@ -1,27 +1,28 @@
 """Tool dispatcher with policy enforcement and audit."""
 
-import json
-import uuid
-from datetime import UTC, datetime
+import threading
 from pathlib import Path
 
+from drx.agent.capabilities import AgentCapabilities, AgentCapability
 from drx.audit.logger import AuditLogger
 from drx.policy.engine import PolicyEngine
-from drx.policy.engine import PolicyResult
-from drx.agent.capabilities import AgentCapabilities, AgentCapability
+from drx.runtime.types import ToolCall
 from drx.tools.blacklist import CommandBlacklist, CommandBlockedError
 from drx.tools.executors import (
     BashExecExecutor,
+    FileDeleteExecutor,
     FileEditExecutor,
+    FileListExecutor,
     FileReadExecutor,
     FileWriteExecutor,
+    GitReadExecutor,
     PathViolationError,
+    RunTestExecutor,
     SearchExecutor,
     ToolCallResult,
     ToolExecutionError,
 )
 from drx.tools.schema import ToolSchemaRegistry
-from drx.runtime.types import ToolCall
 
 
 class PolicyDeniedError(RuntimeError):
@@ -37,6 +38,7 @@ class ToolDispatcher:
         audit_logger: AuditLogger | None = None,
         bash_timeout: int = 30,
         capabilities: AgentCapabilities | None = None,
+        cancel_event: threading.Event | None = None,
     ) -> None:
         self._policy = policy_engine
         self._audit = audit_logger or AuditLogger()
@@ -46,6 +48,11 @@ class ToolDispatcher:
             "file_read": FileReadExecutor(),
             "file_write": FileWriteExecutor(),
             "file_edit": FileEditExecutor(),
+            "file_delete": FileDeleteExecutor(),
+            "list_files": FileListExecutor(),
+            "run_test": RunTestExecutor(cancel_event=cancel_event),
+            "git_status": GitReadExecutor("status"),
+            "git_diff": GitReadExecutor("diff"),
             "bash_exec": BashExecExecutor(timeout_seconds=bash_timeout, blacklist=self._blacklist),
             "search": SearchExecutor(),
         }
@@ -57,6 +64,11 @@ class ToolDispatcher:
                     "tool-file-read",
                     "tool-file-write",
                     "tool-file-edit",
+                    "tool-file-delete",
+                    "tool-list-files",
+                    "tool-run-test",
+                    "tool-git-status",
+                    "tool-git-diff",
                     "tool-bash-exec",
                     "tool-search",
                 )

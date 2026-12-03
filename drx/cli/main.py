@@ -1,4 +1,5 @@
 import json
+import signal
 import ssl
 import subprocess
 import uuid
@@ -488,10 +489,92 @@ def agent_run(
     runtime_priority: Annotated[
         int, typer.Option("--runtime-priority", min=-10, max=10)
     ] = 0,
+    coding_loop: Annotated[
+        bool, typer.Option("--coding-loop")
+    ] = False,
+    production_a400: Annotated[
+        bool, typer.Option("--production-a400")
+    ] = False,
 ) -> None:
-    """Execute a task in an isolated local workspace."""
+    """Run a task in an isolated workspace; --coding-loop enables structured edits."""
     create_database()
     config = load_config(config_path)
+    if coding_loop and production_a400:
+        raise typer.BadParameter(
+            "choose --coding-loop or --production-a400, not both"
+        )
+    structured_coding = coding_loop or production_a400
+    if structured_coding and max_iterations is not None and not 1 <= max_iterations <= 5:
+        raise typer.BadParameter(
+            "structured coding runs allow one to five repair iterations"
+        )
+    if structured_coding and tools == "enabled":
+        raise typer.BadParameter(
+            "structured coding runs do not expose general-purpose tools"
+        )
+    if structured_coding and not config.security.allow_local_commit:
+        raise typer.BadParameter(
+            "structured coding runs require local commits for G5 evidence"
+        )
+    if production_a400:
+        expected_model = "qwen2.5-coder:3b"
+        if (
+            config.runtime.type != "remote_gpu"
+            or config.runtime.endpoint.rstrip("/") != "https://192.168.2.2:8765"
+            or config.runtime.expected_node_id != "Node-002"
+            or config.runtime.model != expected_model
+            or config.runtime.fallback_on_remote_failure != "fail"
+        ):
+            raise typer.BadParameter(
+                "--production-a400 requires the configured Node-002 remote_gpu runtime "
+                "with qwen2.5-coder:3b and fail-closed remote behavior"
+            )
+        if model is not None and model != expected_model:
+            raise typer.BadParameter(
+                "--production-a400 cannot run a model other than qwen2.5-coder:3b"
+            )
+        if runtime_mode is not None and runtime_mode != "remote_gpu":
+            raise typer.BadParameter(
+                "--production-a400 cannot override the remote GPU runtime mode"
+            )
+        if remote_config_path is not None:
+            raise typer.BadParameter(
+                "--production-a400 uses the trusted CA and token settings in --config"
+            )
+        if not config.security.allow_local_commit:
+            raise typer.BadParameter(
+                "--production-a400 requires local workspace commits for G5 evidence"
+            )
+        iteration_limit = max_iterations if max_iterations is not None else 5
+        config = config.model_copy(
+            update={
+                "runtime": config.runtime.model_copy(
+                    update={"max_tokens": 4096}
+                ),
+                "test": config.test.model_copy(update={"framework": "pytest"}),
+                "iteration": config.iteration.model_copy(
+                    update={
+                        "enabled": True,
+                        "max_iterations": iteration_limit,
+                    }
+                ),
+                "runtime_nodes": [],
+                "tools": config.tools.model_copy(update={"enabled": False}),
+            }
+        )
+    elif coding_loop:
+        iteration_limit = max_iterations if max_iterations is not None else 5
+        config = config.model_copy(
+            update={
+                "iteration": config.iteration.model_copy(
+                    update={
+                        "enabled": True,
+                        "max_iterations": iteration_limit,
+                    }
+                ),
+                "tools": config.tools.model_copy(update={"enabled": False}),
+            }
+        )
     if runtime_mode is not None:
         config = config.model_copy(
             update={"runtime": config.runtime.model_copy(update={"mode": runtime_mode})}
@@ -523,8 +606,49 @@ def agent_run(
         from drx.runtime.remote_gpu import load_remote_gpu_config
         remote_config = load_remote_gpu_config(remote_config_path)
     scheduler = RuntimeFactory.create_scheduler(
-        [config.runtime, *config.runtime_nodes],
+        (
+            [config.runtime]
+            if production_a400
+            else [config.runtime, *config.runtime_nodes]
+        ),
         remote_config=remote_config,
+    )
+    requirements = RuntimeRequirements(
+        model=(
+            "qwen2.5-coder:3b"
+            if production_a400
+            else model or config.runtime.model
+        ),
+        min_vram_bytes=int(min_vram_gib * 1024**3),
+        context_tokens=context_tokens,
+        max_latency_ms=max_latency_ms,
+        requires_gpu=require_gpu or production_a400,
+        priority=runtime_priority,
+        node_id=("Node-002" if production_a400 else None),
+        runtime_type=("remote_gpu" if production_a400 else None),
+        inference_backend=("ollama" if production_a400 else None),
+        gpu_model=("RTX A400" if production_a400 else None),
+        endpoint=(
+            "https://192.168.2.2:8765" if production_a400 else None
+        ),
+    )
+    allowed_actions = (
+        frozenset(
+            {
+                "task.execute",
+                "runtime.health_check",
+                "runtime.generate",
+                "workspace.create",
+                "workspace.context.read",
+                "tool.dispatch",
+                "tests.run",
+                "git.collect_evidence",
+                "git.commit",
+                "iteration.retry",
+            }
+        )
+        if structured_coding
+        else PolicyEngine.REGISTERED_ACTIONS
     )
     agent = LocalCodingAgent(
         agent_id=config.agent.id,
@@ -538,22 +662,27 @@ def agent_run(
         allow_local_commit=config.security.allow_local_commit,
         iteration_config=config.iteration,
         test_config=config.test,
-        policy_engine=PolicyEngine(
-            allowed_actions=PolicyEngine.REGISTERED_ACTIONS
-        ),
-        runtime_requirements=RuntimeRequirements(
-            model=model,
-            min_vram_bytes=int(min_vram_gib * 1024**3),
-            context_tokens=context_tokens,
-            max_latency_ms=max_latency_ms,
-            requires_gpu=require_gpu,
-            priority=runtime_priority,
-        ),
+        policy_engine=PolicyEngine(allowed_actions=allowed_actions),
+        runtime_requirements=requirements,
+        structured_actions=structured_coding,
     )
+    previous_sigint = None
+
+    def request_agent_cancellation(signal_number: int, frame: object) -> None:
+        if signal_number == signal.SIGINT and frame is not None:
+            agent.request_cancel()
+
     try:
+        if structured_coding:
+            previous_sigint = signal.signal(
+                signal.SIGINT,
+                request_agent_cancellation,
+            )
         with SessionLocal() as session:
             result = agent.execute(session, task_id, branch=branch)
     finally:
+        if previous_sigint is not None:
+            signal.signal(signal.SIGINT, previous_sigint)
         agent.stop()
     typer.echo(
         json.dumps(
