@@ -325,6 +325,22 @@ for the environment-specific results and limitations.
 
 ## Documentation
 
+### Product & Operations
+
+- [Project Guide](docs/project-guide.md)
+- [Deployment Manual](docs/deployment/deployment-manual.md)
+- [Operations & Troubleshooting Manual](docs/operations/operations-manual.md)
+- [Product Highlights](docs/product/product-highlights.md)
+
+### Architecture & Governance
+
+- [Architecture](docs/architecture/overview.md)
+- [Security Boundary](docs/security-boundary.md)
+- [State Machine](docs/state-machine.md)
+- [Evidence Model](docs/evidence-model.md)
+- [Remote GPU Acceptance](docs/remote-gpu-node-acceptance.md)
+
+
 - [Architecture](docs/architecture/overview.md)
 - [Runtime Configuration](docs/runtime/configuration.md)
 - [Agent and Remote Runtime E2E](docs/runtime/e2e.md)
