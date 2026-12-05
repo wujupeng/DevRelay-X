@@ -25,8 +25,13 @@ from drx.runtime.types import (
 # Completion protocol version. v1 carried no done_reason; v2 requires the
 # terminal complete frame to carry done=true and an allowed done_reason.
 PROTOCOL_VERSION = 2
+MIN_PROTOCOL_VERSION = PROTOCOL_VERSION
+MAX_PROTOCOL_VERSION = PROTOCOL_VERSION
 # Only a natural stop reason may be treated as a successful completion.
 ALLOWED_DONE_REASONS = frozenset({"stop"})
+# Explicit completion protocol per real (non-mock) backend. A real result whose
+# backend is absent from this map has no supported protocol and fails closed.
+REAL_BACKEND_DONE_REASONS: dict[str, frozenset[str]] = {"ollama": ALLOWED_DONE_REASONS}
 
 
 class RemoteGpuNodeConfig(BaseModel):
@@ -129,6 +134,27 @@ class RemoteGpuInferenceTimeout(RemoteGpuNodeError):
     pass
 
 
+class ProtocolVersionError(RemoteGpuNodeError):
+    """The remote node's completion protocol version is incompatible."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        received: object = None,
+        supported_min: int = MIN_PROTOCOL_VERSION,
+        supported_max: int = MAX_PROTOCOL_VERSION,
+    ) -> None:
+        self.received = received
+        self.supported_min = supported_min
+        self.supported_max = supported_max
+        super().__init__(message)
+
+
+class UnsupportedRealBackendError(RemoteGpuNodeError):
+    """A non-mock backend has no supported completion protocol."""
+
+
 class RemoteGpuRuntimeAdapter:
     """Standalone, TLS-verifying adapter for the WindowsGpuNode HTTP API."""
 
@@ -158,6 +184,7 @@ class RemoteGpuRuntimeAdapter:
         )
         self._active_request_id: str | None = None
         self._active_job_id: str | None = None
+        self._protocol_version: int | None = None
         self._last_execution_metadata: dict[str, Any] = {
             "runtime_type": "remote_gpu",
             "node_id": config.expected_node_id,
@@ -171,6 +198,7 @@ class RemoteGpuRuntimeAdapter:
             "job_id": None,
             "completion_status": "not_started",
             "error_classification": None,
+            "done_reason": None,
             "token_usage": None,
         }
 
@@ -249,12 +277,57 @@ class RemoteGpuRuntimeAdapter:
             raise RemoteGpuNodeError(f"Remote GPU node returned an invalid object for {path}")
         return payload
 
+    @staticmethod
+    def _parse_protocol_version(value: object) -> int:
+        if isinstance(value, bool) or value is None:
+            raise ProtocolVersionError(
+                "Remote GPU node returned a non-numeric protocol_version",
+                received=value,
+            )
+        if isinstance(value, int):
+            return value
+        if isinstance(value, str) and re.fullmatch(r"\d+", value.strip()):
+            return int(value.strip())
+        raise ProtocolVersionError(
+            "Remote GPU node returned a non-numeric protocol_version",
+            received=value,
+        )
+
+    def _check_protocol_version(self, capabilities: dict[str, Any]) -> int:
+        if "protocol_version" not in capabilities:
+            raise ProtocolVersionError(
+                "Remote GPU node did not report protocol_version",
+                received=None,
+            )
+        received = capabilities["protocol_version"]
+        version = self._parse_protocol_version(received)
+        if version < MIN_PROTOCOL_VERSION:
+            raise ProtocolVersionError(
+                f"Remote GPU completion protocol v{version} is older than the "
+                f"required v{MIN_PROTOCOL_VERSION}",
+                received=received,
+            )
+        if version > MAX_PROTOCOL_VERSION:
+            raise ProtocolVersionError(
+                f"Remote GPU completion protocol v{version} is newer than the "
+                f"supported maximum v{MAX_PROTOCOL_VERSION}",
+                received=received,
+            )
+        return version
+
+    def _ensure_protocol_version(self) -> int:
+        if self._protocol_version is None:
+            capabilities = self.get_capabilities()
+            self._protocol_version = self._check_protocol_version(capabilities)
+        return self._protocol_version
+
     def connect(self) -> dict[str, Any]:
         health = self._request("GET", "/api/v1/health")
         if health.get("node_id") != self.config.expected_node_id:
             raise RemoteGpuNodeError("Connected node identity did not match configuration")
         if health.get("status") != "ok":
             raise RemoteGpuNodeError("Remote node is not reporting a healthy state")
+        self._ensure_protocol_version()
         return health
 
     def health_check(self) -> bool:
@@ -489,6 +562,7 @@ class RemoteGpuRuntimeAdapter:
         )
         if not 1 <= bounded_timeout <= self.config.job_timeout_seconds:
             raise ValueError("inference timeout must be within the configured job timeout")
+        self._ensure_protocol_version()
         payload, job_id = self._submit_inference(
             prompt,
             request_id=str(request_id or uuid4()),
@@ -548,14 +622,25 @@ class RemoteGpuRuntimeAdapter:
                     )
                 if job.get("done") is not True:
                     raise RemoteGpuNodeError("Completed job did not report done=true")
-                if job.get("mock") is False and job.get("inference_backend") == "ollama":
+                if job.get("completion_status") != "completed":
+                    raise RemoteGpuNodeError(
+                        "Completed job did not report completion_status=completed"
+                    )
+                if job.get("mock") is not True:
+                    backend = job.get("inference_backend")
+                    allowed = REAL_BACKEND_DONE_REASONS.get(backend)
+                    if allowed is None:
+                        raise UnsupportedRealBackendError(
+                            "Real inference backend "
+                            f"{backend!r} has no supported completion protocol"
+                        )
                     done_reason = job.get("done_reason")
                     if not isinstance(done_reason, str) or not done_reason:
                         raise RemoteGpuNodeError("Completed job is missing done_reason")
-                    if done_reason not in ALLOWED_DONE_REASONS:
+                    if done_reason not in allowed:
                         raise RemoteGpuJobError(
                             "Remote inference ended with unsupported done_reason "
-                            f"{done_reason!r}"
+                            f"{done_reason!r} for backend {backend!r}"
                         )
                 return job
             if status not in {"QUEUED", "RUNNING"}:
@@ -609,6 +694,7 @@ class RemoteGpuRuntimeAdapter:
         completed = False
         response_chunks: list[str] = []
         try:
+            self._ensure_protocol_version()
             job, job_id = self._submit_inference(
                 prompt,
                 request_id=request_id,
@@ -719,18 +805,27 @@ class RemoteGpuRuntimeAdapter:
                             raise RemoteGpuNodeError(
                                 "Completed job did not report done=true"
                             )
-                        if (
-                            self._last_execution_metadata["mock"] is False
-                            and self._last_execution_metadata["inference_backend"] == "ollama"
-                        ):
+                        if completion_status != "completed":
+                            raise RemoteGpuNodeError(
+                                "Completed job did not report completion_status=completed"
+                            )
+                        is_mock = self._last_execution_metadata["mock"] is True
+                        backend = self._last_execution_metadata["inference_backend"]
+                        if not is_mock:
+                            allowed = REAL_BACKEND_DONE_REASONS.get(backend)
+                            if allowed is None:
+                                raise UnsupportedRealBackendError(
+                                    "Real inference backend "
+                                    f"{backend!r} has no supported completion protocol"
+                                )
                             if not isinstance(done_reason, str) or not done_reason:
                                 raise RemoteGpuNodeError(
                                     "Completed job is missing done_reason"
                                 )
-                            if done_reason not in ALLOWED_DONE_REASONS:
+                            if done_reason not in allowed:
                                 raise RemoteGpuJobError(
                                     "Remote inference ended with unsupported done_reason "
-                                    f"{done_reason!r}"
+                                    f"{done_reason!r} for backend {backend!r}"
                                 )
                         result = payload.get("response")
                         if not isinstance(result, str):

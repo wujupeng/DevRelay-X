@@ -39,7 +39,7 @@ class Job:
     usage: dict[str, int] | None = None
     done: bool = False
     done_reason: str | None = None
-    completion_status: str = ""
+    completion_status: str = "pending"
     stream_chunks: list[str] = field(default_factory=list, repr=False)
     execution: asyncio.Task[InferenceResult | str] | None = field(default=None, repr=False)
     started_clock: float | None = field(default=None, repr=False)
@@ -113,6 +113,7 @@ class JobManager:
             if job.status in {JobStatus.QUEUED, JobStatus.RUNNING}:
                 job.status = JobStatus.CANCELLED
                 job.error_code = "AGENT_SHUTDOWN"
+                job.completion_status = "cancelled"
                 job.completed_at = datetime.now(UTC)
                 if job.execution is not None:
                     job.execution.cancel()
@@ -165,6 +166,7 @@ class JobManager:
 
         job.status = JobStatus.CANCELLED
         job.error_code = "CANCELLED_BY_REQUEST"
+        job.completion_status = "cancelled"
         job.completed_at = datetime.now(UTC)
         if job.execution is not None:
             job.execution.cancel()
@@ -179,6 +181,7 @@ class JobManager:
                     continue
                 self._active_job = job_id
                 job.status = JobStatus.RUNNING
+                job.completion_status = "running"
                 job.started_at = datetime.now(UTC)
                 job.started_clock = time.monotonic()
                 job.execution = asyncio.create_task(
@@ -191,47 +194,62 @@ class JobManager:
                 )
                 try:
                     result = await asyncio.wait_for(job.execution, timeout=timeout)
-                    if isinstance(result, InferenceResult):
-                        job.response = result.response
-                        job.usage = result.usage
-                        job.mock = result.mock
-                        job.inference_backend = result.inference_backend
-                        job.done = result.done
-                        job.done_reason = result.done_reason
-                        job.completion_status = result.completion_status
+                    if (
+                        job.started_clock is not None
+                        and time.monotonic() - job.started_clock > timeout
+                    ):
+                        if job.status == JobStatus.RUNNING:
+                            job.status = JobStatus.TIMEOUT
+                            job.error_code = "INFERENCE_TIMEOUT"
+                            job.completion_status = "timeout"
                     else:
-                        job.response = result
-                        job.mock = self.runtime.mock
-                        job.inference_backend = self.runtime.name
-                        job.done = True
-                        job.done_reason = None
-                        job.completion_status = "completed"
-                    if job.response and not job.stream_chunks:
-                        job.stream_chunks.append(job.response)
-                    if job.status != JobStatus.CANCELLED:
-                        if job.done:
-                            job.status = JobStatus.COMPLETED
+                        if isinstance(result, InferenceResult):
+                            job.response = result.response
+                            job.usage = result.usage
+                            job.mock = result.mock
+                            job.inference_backend = result.inference_backend
+                            job.done = result.done
+                            job.done_reason = result.done_reason
                         else:
-                            job.status = JobStatus.FAILED
-                            job.error_code = "INCOMPLETE_COMPLETION"
+                            job.response = result
+                            job.mock = self.runtime.mock
+                            job.inference_backend = self.runtime.name
+                            job.done = True
+                            job.done_reason = None
+                        if job.response and not job.stream_chunks:
+                            job.stream_chunks.append(job.response)
+                        # F5: a successful result may only promote a RUNNING job.
+                        # A concurrently cancelled/timed-out/failed job stays terminal.
+                        if job.status == JobStatus.RUNNING:
+                            if job.done:
+                                job.status = JobStatus.COMPLETED
+                                job.completion_status = "completed"
+                            else:
+                                job.status = JobStatus.FAILED
+                                job.error_code = "INCOMPLETE_COMPLETION"
+                                job.completion_status = "incomplete"
                 except TimeoutError:
-                    if job.status != JobStatus.CANCELLED:
+                    if job.status == JobStatus.RUNNING:
                         job.status = JobStatus.TIMEOUT
                         job.error_code = "INFERENCE_TIMEOUT"
+                        job.completion_status = "timeout"
                 except asyncio.CancelledError:
-                    if job.status != JobStatus.CANCELLED:
+                    if job.status == JobStatus.RUNNING:
                         job.status = JobStatus.CANCELLED
                         job.error_code = "CANCELLED"
+                        job.completion_status = "cancelled"
                     current_task = asyncio.current_task()
                     if current_task is not None and current_task.cancelling():
                         raise
                 except Exception as error:
-                    job.status = JobStatus.FAILED
-                    job.error_code = getattr(
-                        error,
-                        "error_classification",
-                        type(error).__name__,
-                    )
+                    if job.status == JobStatus.RUNNING:
+                        job.status = JobStatus.FAILED
+                        job.error_code = getattr(
+                            error,
+                            "error_classification",
+                            type(error).__name__,
+                        )
+                        job.completion_status = "failed"
                 finally:
                     if job.started_clock is not None:
                         job.duration_ms = round(

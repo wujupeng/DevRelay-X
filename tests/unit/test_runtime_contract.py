@@ -136,6 +136,7 @@ def test_remote_gpu_adapter_satisfies_same_mocked_runtime_contract(
 
     with patch("drx.runtime.remote_gpu.httpx.Client", new=client_factory):
         runtime = RemoteGpuRuntimeAdapter(config, auth_token=_TOKEN)
+    runtime._protocol_version = 2
     try:
         _assert_runtime_contract(runtime)
         assert runtime.identify()["type"] == "remote_gpu"

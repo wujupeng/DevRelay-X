@@ -113,7 +113,11 @@ def build_adapter(
         )
 
     with patch("drx.runtime.remote_gpu.httpx.Client", new=mock_client):
-        return RemoteGpuRuntimeAdapter(config, auth_token=_TEST_TOKEN)
+        adapter = RemoteGpuRuntimeAdapter(config, auth_token=_TEST_TOKEN)
+    # Simulate a prior protocol negotiation so completion-focused tests do not
+    # need to serve /api/v1/capabilities.
+    adapter._protocol_version = 2
+    return adapter
 
 
 def test_remote_job_sse_completes_and_records_real_backend_metadata(

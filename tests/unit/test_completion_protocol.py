@@ -355,7 +355,9 @@ def _build_adapter(tmp_path: Path, handler) -> RemoteGpuRuntimeAdapter:
         )
 
     with patch("drx.runtime.remote_gpu.httpx.Client", new=factory):
-        return RemoteGpuRuntimeAdapter(config, auth_token=secrets.token_urlsafe(32))
+        adapter = RemoteGpuRuntimeAdapter(config, auth_token=secrets.token_urlsafe(32))
+    adapter._protocol_version = 2
+    return adapter
 
 
 def _stream_handler(complete: dict) -> object:

@@ -724,6 +724,7 @@ def test_remote_runtime_agent_run_preserves_backend_truth_and_all_gates(
 
     monkeypatch.setattr("drx.runtime.remote_gpu.httpx.Client", isolated_client)
     runtime = RuntimeFactory.create(expected_config, audit_logger=Mock())
+    runtime._protocol_version = 2
     agent = LocalCodingAgent(
         agent_id="local-agent-001",
         name="Local Coding Agent",
