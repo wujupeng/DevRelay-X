@@ -1,6 +1,7 @@
 import ipaddress
 import os
 import re
+import warnings
 from pathlib import Path
 from typing import Literal
 
@@ -105,6 +106,18 @@ class NodeConfig(BaseModel):
             raise ValueError("LAN binding requires one private IPv4 source address")
         return self
 
+    @model_validator(mode="after")
+    def require_explicit_ollama_model(self) -> "NodeConfig":
+        if (
+            self.inference_backend == "ollama"
+            and "ollama_model_id" not in self.model_fields_set
+        ):
+            raise ValueError(
+                "ollama_model_id must be provided explicitly for the Ollama backend; "
+                "no default model is assumed"
+            )
+        return self
+
     def permits_source(self, address: str | None) -> bool:
         if address is None:
             return False
@@ -116,6 +129,59 @@ class NodeConfig(BaseModel):
             client_address in ipaddress.ip_network(source)
             for source in self.allowed_sources
         )
+
+
+_LEGACY_IGNORED_FIELDS = (
+    "ollama_context_length",
+    "context",
+    "max_output_tokens",
+    "max_output",
+)
+_LOOPBACK_OLLAMA_URL = "http://127.0.0.1:11434"
+
+
+def _apply_legacy_config_aliases(content: dict[str, object]) -> None:
+    """Map deprecated 51f9f4d-era fields without silently resolving conflicts."""
+    if "runtime_backend" in content:
+        legacy_backend = content.pop("runtime_backend")
+        if "inference_backend" in content:
+            if content["inference_backend"] != legacy_backend:
+                raise ValueError(
+                    "conflicting runtime_backend and inference_backend values"
+                )
+            warnings.warn(
+                "runtime_backend is deprecated; use inference_backend",
+                DeprecationWarning,
+                stacklevel=2,
+            )
+        else:
+            content["inference_backend"] = legacy_backend
+            warnings.warn(
+                "runtime_backend is deprecated and was mapped to inference_backend",
+                DeprecationWarning,
+                stacklevel=2,
+            )
+    if "ollama_base_url" in content:
+        legacy_url = content.pop("ollama_base_url")
+        if legacy_url not in (None, "", _LOOPBACK_OLLAMA_URL):
+            raise ValueError(
+                "ollama_base_url is deprecated and must be "
+                f"{_LOOPBACK_OLLAMA_URL}"
+            )
+        warnings.warn(
+            "ollama_base_url is deprecated and ignored; the node uses the fixed "
+            "loopback endpoint",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+    for key in _LEGACY_IGNORED_FIELDS:
+        if key in content:
+            content.pop(key)
+            warnings.warn(
+                f"{key} is deprecated and ignored; no equivalent is applied",
+                DeprecationWarning,
+                stacklevel=2,
+            )
 
 
 def load_config(path: str | Path) -> NodeConfig:
@@ -130,6 +196,7 @@ def load_config(path: str | Path) -> NodeConfig:
     for key in ("log_file", "tls_cert_file", "tls_key_file"):
         if key in content and content[key] is not None:
             content[key] = Path(os.path.expandvars(str(content[key]))).expanduser()
+    _apply_legacy_config_aliases(content)
     return NodeConfig.model_validate(content)
 
 
