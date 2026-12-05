@@ -23,8 +23,8 @@ from windows_gpu_node.backends import (
 )
 from windows_gpu_node.config import NodeConfig
 from windows_gpu_node.hardware import discover_capabilities
-from windows_gpu_node.jobs import JobManager
-from windows_gpu_node.models import InferenceRequest
+from windows_gpu_node.jobs import JobManager, JobStatus
+from windows_gpu_node.models import PROTOCOL_VERSION, InferenceRequest
 
 HardwareProbe = Callable[[], dict[str, Any]]
 LOGGER = logging.getLogger("windows_gpu_node")
@@ -206,6 +206,7 @@ def create_app(
         healthy = await backend.health()
         return {
             "status": "ok" if healthy else "unavailable",
+            "protocol_version": PROTOCOL_VERSION,
             "node_id": config.node_id,
             "agent_version": __version__,
             "agent_commit_sha": build_commit_sha,
@@ -218,6 +219,7 @@ def create_app(
     @app.get("/api/v1/capabilities")
     async def get_capabilities() -> dict[str, object]:
         return {
+            "protocol_version": PROTOCOL_VERSION,
             "node_id": config.node_id,
             "agent_version": __version__,
             "agent_commit_sha": build_commit_sha,
@@ -294,6 +296,7 @@ def create_app(
                     "inference_backend": backend.name,
                     "transport": "https",
                     "stream": "sse",
+                    "protocol_version": PROTOCOL_VERSION,
                     "started_at": started.isoformat(),
                 },
             )
@@ -312,6 +315,10 @@ def create_app(
                         payload: dict[str, Any] = {
                             "request_id": str(inference_request.request_id),
                             "status": "completed",
+                            "done": item.done,
+                            "done_reason": item.done_reason,
+                            "completion_status": item.completion_status,
+                            "protocol_version": PROTOCOL_VERSION,
                             "mock": backend.mock,
                             "inference_backend": backend.name,
                             "started_at": started.isoformat(),
@@ -397,6 +404,42 @@ def create_app(
             "request_id": request_id,
             "cancelled": await backend.cancel(parsed_id),
         }
+
+    @app.get("/api/v1/jobs/{job_id}/stream")
+    async def stream_job(job_id: str) -> StreamingResponse:
+        try:
+            parsed_id = UUID(job_id)
+        except ValueError as error:
+            raise HTTPException(status_code=404, detail="Job not found") from error
+        job = jobs.get(parsed_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="Job not found")
+
+        async def events() -> AsyncGenerator[str, None]:
+            offset = 0
+            terminal_statuses = {
+                JobStatus.COMPLETED,
+                JobStatus.FAILED,
+                JobStatus.CANCELLED,
+                JobStatus.TIMEOUT,
+            }
+            while True:
+                while offset < len(job.stream_chunks):
+                    chunk = job.stream_chunks[offset]
+                    offset += 1
+                    payload = json.dumps({"text": chunk}, ensure_ascii=True)
+                    yield f"event: token\ndata: {payload}\n\n"
+                if job.status in terminal_statuses:
+                    payload = json.dumps(job.to_dict(), ensure_ascii=True)
+                    yield f"event: complete\ndata: {payload}\n\n"
+                    return
+                await asyncio.sleep(0.05)
+
+        return StreamingResponse(
+            events(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
 
     @app.get("/api/v1/jobs/{job_id}")
     async def get_job(job_id: str) -> dict[str, object]:

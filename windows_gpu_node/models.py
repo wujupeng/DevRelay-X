@@ -6,6 +6,14 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
+# Completion protocol version. v1 carried no done_reason; v2 requires the
+# complete terminal frame to carry done=true and an allowed done_reason.
+PROTOCOL_VERSION = 2
+
+# Only a natural stop reason may be treated as a successful coding completion.
+# Length-limited or unknown reasons are never successful.
+ALLOWED_DONE_REASONS = frozenset({"stop"})
+
 
 class InferenceRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -30,6 +38,9 @@ class InferenceResult:
     usage: dict[str, int] | None
     mock: bool
     inference_backend: str
+    done: bool = False
+    done_reason: str | None = None
+    completion_status: str = "completed"
 
 
 @dataclass(frozen=True, slots=True)
@@ -39,6 +50,9 @@ class InferenceEvent:
     usage: dict[str, int] | None = None
     mock: bool = False
     inference_backend: str = ""
+    done: bool = False
+    done_reason: str | None = None
+    completion_status: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -47,4 +61,7 @@ class InferenceEvent:
             "usage": self.usage,
             "mock": self.mock,
             "inference_backend": self.inference_backend,
+            "done": self.done,
+            "done_reason": self.done_reason,
+            "completion_status": self.completion_status,
         }

@@ -7,7 +7,7 @@ from uuid import UUID, uuid4
 
 from windows_gpu_node.backends import InferenceBackend, MockBackend
 from windows_gpu_node.config import NodeConfig
-from windows_gpu_node.models import InferenceRequest, InferenceResult
+from windows_gpu_node.models import PROTOCOL_VERSION, InferenceRequest, InferenceResult
 
 
 class JobStatus(StrEnum):
@@ -37,17 +37,25 @@ class Job:
     mock: bool = True
     inference_backend: str = "mock"
     usage: dict[str, int] | None = None
+    done: bool = False
+    done_reason: str | None = None
+    completion_status: str = ""
+    stream_chunks: list[str] = field(default_factory=list, repr=False)
     execution: asyncio.Task[InferenceResult | str] | None = field(default=None, repr=False)
     started_clock: float | None = field(default=None, repr=False)
 
     def to_dict(self) -> dict[str, object]:
         return {
+            "protocol_version": PROTOCOL_VERSION,
             "request_id": str(self.request.request_id),
             "job_id": str(self.job_id),
             "status": self.status.value,
             "model": self.request.model,
             "response": self.response,
             "usage": self.usage,
+            "done": self.done,
+            "done_reason": self.done_reason,
+            "completion_status": self.completion_status,
             "metrics": {
                 "duration_ms": self.duration_ms,
                 "gpu_memory_used_mib": None,
@@ -188,12 +196,24 @@ class JobManager:
                         job.usage = result.usage
                         job.mock = result.mock
                         job.inference_backend = result.inference_backend
+                        job.done = result.done
+                        job.done_reason = result.done_reason
+                        job.completion_status = result.completion_status
                     else:
                         job.response = result
                         job.mock = self.runtime.mock
                         job.inference_backend = self.runtime.name
+                        job.done = True
+                        job.done_reason = None
+                        job.completion_status = "completed"
+                    if job.response and not job.stream_chunks:
+                        job.stream_chunks.append(job.response)
                     if job.status != JobStatus.CANCELLED:
-                        job.status = JobStatus.COMPLETED
+                        if job.done:
+                            job.status = JobStatus.COMPLETED
+                        else:
+                            job.status = JobStatus.FAILED
+                            job.error_code = "INCOMPLETE_COMPLETION"
                 except TimeoutError:
                     if job.status != JobStatus.CANCELLED:
                         job.status = JobStatus.TIMEOUT

@@ -47,7 +47,17 @@ def job_payload(
     usage: dict[str, object] | None = None,
     error_code: str | None = None,
     duration_ms: int | None = None,
+    done: bool | None = None,
+    done_reason: str | None = None,
+    completion_status: str | None = None,
 ) -> dict[str, object]:
+    if status == "COMPLETED":
+        if done is None:
+            done = True
+        if done_reason is None and backend == "ollama":
+            done_reason = "stop"
+        if completion_status is None:
+            completion_status = "completed"
     return {
         "request_id": request_id,
         "job_id": job_id,
@@ -55,6 +65,9 @@ def job_payload(
         "model": model,
         "response": response,
         "usage": usage,
+        "done": done,
+        "done_reason": done_reason,
+        "completion_status": completion_status,
         "metrics": {
             "duration_ms": duration_ms,
             "gpu_memory_used_mib": None,

@@ -241,6 +241,7 @@ def test_sse_contract_reports_mock_and_real_backend_truthfully() -> None:
                     {
                         "response": "",
                         "done": True,
+                        "done_reason": "stop",
                         "prompt_eval_count": 4,
                         "eval_count": 3,
                     }
@@ -438,6 +439,7 @@ def test_unimplemented_shell_and_file_routes_are_not_exposed() -> None:
         "/api/v1/inference",
         "/api/v1/inference/stream",
         "/api/v1/inference/{request_id}/cancel",
+        "/api/v1/jobs/{job_id}/stream",
         "/api/v1/jobs/{job_id}",
         "/api/v1/jobs/{job_id}/cancel",
         "/api/v1/node/drain",

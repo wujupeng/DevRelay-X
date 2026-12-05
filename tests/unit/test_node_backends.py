@@ -71,6 +71,8 @@ def test_real_ollama_contract_uses_loopback_and_marks_results_non_mock() -> None
             200,
             json={
                 "response": "isolated ollama result",
+                "done": True,
+                "done_reason": "stop",
                 "prompt_eval_count": 12,
                 "eval_count": 3,
             },
@@ -109,6 +111,7 @@ def test_real_ollama_stream_translates_ndjson_to_delta_events() -> None:
                 {
                     "response": "B",
                     "done": True,
+                    "done_reason": "stop",
                     "prompt_eval_count": 6,
                     "eval_count": 2,
                 }

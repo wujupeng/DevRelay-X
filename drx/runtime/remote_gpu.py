@@ -22,6 +22,12 @@ from drx.runtime.types import (
     RuntimeMetrics,
 )
 
+# Completion protocol version. v1 carried no done_reason; v2 requires the
+# terminal complete frame to carry done=true and an allowed done_reason.
+PROTOCOL_VERSION = 2
+# Only a natural stop reason may be treated as a successful completion.
+ALLOWED_DONE_REASONS = frozenset({"stop"})
+
 
 class RemoteGpuNodeConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -540,6 +546,17 @@ class RemoteGpuRuntimeAdapter:
                     raise RemoteGpuNodeError(
                         "Completed job did not contain a valid response"
                     )
+                if job.get("done") is not True:
+                    raise RemoteGpuNodeError("Completed job did not report done=true")
+                if job.get("mock") is False and job.get("inference_backend") == "ollama":
+                    done_reason = job.get("done_reason")
+                    if not isinstance(done_reason, str) or not done_reason:
+                        raise RemoteGpuNodeError("Completed job is missing done_reason")
+                    if done_reason not in ALLOWED_DONE_REASONS:
+                        raise RemoteGpuJobError(
+                            "Remote inference ended with unsupported done_reason "
+                            f"{done_reason!r}"
+                        )
                 return job
             if status not in {"QUEUED", "RUNNING"}:
                 raise RemoteGpuNodeError("Remote GPU node returned an unknown job state")
@@ -584,6 +601,7 @@ class RemoteGpuRuntimeAdapter:
             "ended_at": None,
             "completion_status": "running",
             "error_classification": None,
+            "done_reason": None,
             "token_usage": None,
         }
         job_id: str | None = None
@@ -634,6 +652,10 @@ class RemoteGpuRuntimeAdapter:
                     if time.monotonic() >= deadline:
                         raise RemoteGpuInferenceTimeout("Remote GPU inference timed out")
                     if event_name == "token":
+                        if completed or terminal_event:
+                            raise RemoteGpuNodeError(
+                                "Remote GPU stream sent a token event after the terminal event"
+                            )
                         text = payload.get("text")
                         if not isinstance(text, str):
                             raise RemoteGpuNodeError("Remote GPU token event was invalid")
@@ -641,6 +663,10 @@ class RemoteGpuRuntimeAdapter:
                             response_chunks.append(text)
                             yield text
                     elif event_name == "complete":
+                        if terminal_event:
+                            raise RemoteGpuNodeError(
+                                "Remote GPU stream sent a duplicate terminal event"
+                            )
                         terminal_event = True
                         self._validate_job_payload(
                             payload,
@@ -686,6 +712,26 @@ class RemoteGpuRuntimeAdapter:
                                 f"Remote inference ended with status {status} "
                                 f"(error_code={classification})"
                             )
+                        done = payload.get("done")
+                        done_reason = payload.get("done_reason")
+                        completion_status = payload.get("completion_status")
+                        if done is not True:
+                            raise RemoteGpuNodeError(
+                                "Completed job did not report done=true"
+                            )
+                        if (
+                            self._last_execution_metadata["mock"] is False
+                            and self._last_execution_metadata["inference_backend"] == "ollama"
+                        ):
+                            if not isinstance(done_reason, str) or not done_reason:
+                                raise RemoteGpuNodeError(
+                                    "Completed job is missing done_reason"
+                                )
+                            if done_reason not in ALLOWED_DONE_REASONS:
+                                raise RemoteGpuJobError(
+                                    "Remote inference ended with unsupported done_reason "
+                                    f"{done_reason!r}"
+                                )
                         result = payload.get("response")
                         if not isinstance(result, str):
                             raise RemoteGpuNodeError(
@@ -730,12 +776,21 @@ class RemoteGpuRuntimeAdapter:
                                     else datetime.now(UTC).isoformat()
                                 ),
                                 "duration_ms": duration_ms,
-                                "completion_status": "completed",
+                                "done_reason": done_reason,
+                                "completion_status": (
+                                    completion_status
+                                    if isinstance(completion_status, str)
+                                    else "completed"
+                                ),
                             }
                         )
                         completed = True
-                        break
                     elif event_name == "error":
+                        if terminal_event:
+                            raise RemoteGpuNodeError(
+                                "Remote GPU stream sent a duplicate terminal event"
+                            )
+                        terminal_event = True
                         if payload.get("request_id") != request_id:
                             raise RemoteGpuNodeError(
                                 "Remote GPU error request identity did not match"
@@ -756,7 +811,6 @@ class RemoteGpuRuntimeAdapter:
                             if re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", raw_classification)
                             else "remote_job_error"
                         )
-                        terminal_event = True
                         self._last_execution_metadata.update(
                             {
                                 "ended_at": datetime.now(UTC).isoformat(),

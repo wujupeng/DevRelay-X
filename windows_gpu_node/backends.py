@@ -6,7 +6,12 @@ from uuid import UUID
 import httpx
 
 from windows_gpu_node.config import NodeConfig
-from windows_gpu_node.models import InferenceEvent, InferenceRequest, InferenceResult
+from windows_gpu_node.models import (
+    ALLOWED_DONE_REASONS,
+    InferenceEvent,
+    InferenceRequest,
+    InferenceResult,
+)
 
 OLLAMA_BASE_URL = "http://127.0.0.1:11434"
 
@@ -29,6 +34,17 @@ class ModelNotFoundError(BackendError):
 
 class BackendProtocolError(BackendError):
     error_classification = "invalid_backend_response"
+
+
+class BackendCompletionError(BackendProtocolError):
+    """The Ollama completion terminal frame was incomplete or not successful."""
+
+    error_classification = "incomplete_completion"
+
+    def __init__(self, message: str, *, classification: str | None = None) -> None:
+        super().__init__(message)
+        if classification is not None:
+            self.error_classification = classification
 
 
 class BackendCancelledError(BackendError):
@@ -81,6 +97,9 @@ class MockBackend:
             usage=None,
             mock=True,
             inference_backend=self.name,
+            done=True,
+            done_reason=None,
+            completion_status="completed",
         )
 
     async def stream_generate(
@@ -98,6 +117,9 @@ class MockBackend:
             usage=None,
             mock=True,
             inference_backend=self.name,
+            done=True,
+            done_reason=None,
+            completion_status="completed",
         )
 
     async def cancel(self, request_id: UUID) -> bool:
@@ -213,6 +235,31 @@ class RealOllamaBackend:
             return {"prompt_tokens": prompt, "completion_tokens": completion}
         return None
 
+    @staticmethod
+    def _validated_done_reason(payload: dict[str, Any]) -> str:
+        if payload.get("done") is not True:
+            raise BackendCompletionError(
+                "Ollama completion is missing done=true",
+                classification="incomplete_stream",
+            )
+        done_reason = payload.get("done_reason")
+        if not isinstance(done_reason, str) or not done_reason:
+            raise BackendCompletionError(
+                "Ollama completion is missing done_reason",
+                classification="done_reason_missing",
+            )
+        if done_reason == "length":
+            raise BackendCompletionError(
+                "Ollama completion was truncated (done_reason=length)",
+                classification="done_reason_length",
+            )
+        if done_reason not in ALLOWED_DONE_REASONS:
+            raise BackendCompletionError(
+                f"Ollama completion has unsupported done_reason {done_reason!r}",
+                classification="done_reason_unknown",
+            )
+        return done_reason
+
     async def generate(self, request: InferenceRequest) -> InferenceResult:
         await self._ensure_model(request.model)
         try:
@@ -239,11 +286,15 @@ class RealOllamaBackend:
             raise ModelNotFoundError("Ollama rejected the configured model")
         if not isinstance(payload.get("response"), str):
             raise BackendProtocolError("Ollama returned an invalid inference result")
+        done_reason = self._validated_done_reason(payload)
         return InferenceResult(
             response=payload["response"],
             usage=self._usage(payload),
             mock=False,
             inference_backend=self.name,
+            done=True,
+            done_reason=done_reason,
+            completion_status="completed",
         )
 
     async def stream_generate(
@@ -310,16 +361,23 @@ class RealOllamaBackend:
                             inference_backend=self.name,
                         )
                     if payload.get("done") is True:
+                        done_reason = self._validated_done_reason(payload)
                         completed = True
                         yield InferenceEvent(
                             type="completed",
                             usage=self._usage(payload),
                             mock=False,
                             inference_backend=self.name,
+                            done=True,
+                            done_reason=done_reason,
+                            completion_status="completed",
                         )
                         break
             if not completed:
-                raise BackendProtocolError("Ollama stream ended before completion")
+                raise BackendCompletionError(
+                    "Ollama stream ended before completion",
+                    classification="incomplete_stream",
+                )
         except httpx.HTTPStatusError as error:
             if error.response.status_code == 404:
                 raise ModelNotFoundError("configured Ollama model was not found") from error
