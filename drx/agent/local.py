@@ -13,6 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from drx.agent.capabilities import AgentCapabilities, AgentCapability
+from drx.agent.coding_action_request_schema import CODING_ACTION_REQUEST_SCHEMA
 from drx.agent.coding_actions import (
     CodingActionError,
     CodingActionProtocol,
@@ -1189,7 +1190,11 @@ class LocalCodingAgent:
             runtime_metadata["completion_status"] = "running"
             runtime_metadata["coding_action_stage"] = "generate"
             try:
-                output = self._generate_with_failover(current_prompt, runtime_context)
+                output = self._generate_with_failover(
+                    current_prompt,
+                    runtime_context,
+                    response_format=CODING_ACTION_REQUEST_SCHEMA,
+                )
             except (httpx.HTTPError, RuntimeError, ValueError):
                 raise
             runtime_metadata["completion_status"] = "completed"
@@ -1252,6 +1257,7 @@ class LocalCodingAgent:
                 output = self._generate_with_failover(
                     repair_prompt,
                     runtime_context,
+                    response_format=CODING_ACTION_REQUEST_SCHEMA,
                 )
                 runtime_metadata["completion_status"] = "completed"
                 self._check_cancelled("G3_EXECUTION")
@@ -1400,10 +1406,29 @@ class LocalCodingAgent:
                 + "\nContinue using the required JSON action format."
             )
 
+    @staticmethod
+    def _generate_once(
+        runtime: ModelRuntime,
+        prompt: str,
+        response_format: dict[str, Any] | str | None,
+    ) -> str:
+        if response_format is None:
+            return runtime.generate(prompt)
+        structured = getattr(runtime, "generate_structured", None)
+        if callable(structured):
+            return structured(prompt, response_format)
+        identity = runtime.identify()
+        if identity.get("type") == "remote_gpu":
+            raise RuntimeError(
+                "remote GPU runtime does not support structured output"
+            )
+        return runtime.generate(prompt)
+
     def _generate_with_failover(
         self,
         prompt: str,
         context: RuntimeExecutionContext,
+        response_format: dict[str, Any] | str | None = None,
     ) -> str:
         retries = 0
         while True:
@@ -1424,7 +1449,9 @@ class LocalCodingAgent:
                 attempt["selection"] = context.selection.to_evidence()
             context.attempts.append(attempt)
             try:
-                output = context.runtime.generate(prompt)
+                output = self._generate_once(
+                    context.runtime, prompt, response_format
+                )
                 attempt["status"] = "completed"
                 attempt["execution"] = self._runtime_attempt_metadata(
                     context.runtime

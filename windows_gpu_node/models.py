@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 # Completion protocol version. v1 carried no done_reason; v2 requires the
 # complete terminal frame to carry done=true and an allowed done_reason.
@@ -25,6 +25,28 @@ class InferenceRequest(BaseModel):
     max_tokens: int = Field(default=2048, ge=1, le=8192)
     temperature: float = Field(default=0.2, ge=0, le=2)
     timeout_seconds: int = Field(default=300, ge=1, le=1800)
+    response_format: dict[str, Any] | Literal["json"] | None = None
+
+    @field_validator("response_format")
+    @classmethod
+    def validate_response_format(
+        cls, value: dict[str, Any] | Literal["json"] | None
+    ) -> dict[str, Any] | Literal["json"] | None:
+        if value is None or value == "json":
+            return value
+        if not isinstance(value, dict):
+            raise ValueError(
+                "response_format must be 'json' or a JSON schema object"
+            )
+        try:
+            encoded = json.dumps(value, sort_keys=True, separators=(",", ":"))
+        except (TypeError, ValueError) as error:
+            raise ValueError(
+                "response_format schema must be JSON serializable"
+            ) from error
+        if len(encoded.encode("utf-8")) > 32768:
+            raise ValueError("response_format schema exceeds the 32 KiB limit")
+        return value
 
     def fingerprint(self) -> str:
         payload = self.model_dump(mode="json", exclude={"request_id"})

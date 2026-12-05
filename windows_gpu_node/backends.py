@@ -218,6 +218,8 @@ class RealOllamaBackend:
         }
         if request.system_prompt:
             body["system"] = request.system_prompt
+        if request.response_format is not None:
+            body["format"] = request.response_format
         return body
 
     @staticmethod

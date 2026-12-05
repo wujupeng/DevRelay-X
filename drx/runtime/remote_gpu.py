@@ -509,6 +509,29 @@ class RemoteGpuRuntimeAdapter:
             raise RemoteGpuNodeError("Remote GPU job backend was invalid")
         return normalized_job_id
 
+    @staticmethod
+    def _inference_request_body(
+        prompt: str,
+        *,
+        request_id: str,
+        model_id: str,
+        timeout_seconds: int,
+        max_tokens: int,
+        temperature: float,
+        response_format: dict[str, Any] | str | None = None,
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {
+            "request_id": request_id,
+            "model": model_id,
+            "prompt": prompt,
+            "max_tokens": max_tokens,
+            "temperature": temperature,
+            "timeout_seconds": timeout_seconds,
+        }
+        if response_format is not None:
+            body["response_format"] = response_format
+        return body
+
     def _submit_inference(
         self,
         prompt: str,
@@ -517,18 +540,20 @@ class RemoteGpuRuntimeAdapter:
         timeout_seconds: int,
         max_tokens: int,
         temperature: float,
+        response_format: dict[str, Any] | str | None = None,
     ) -> tuple[dict[str, Any], str]:
         payload = self._request(
             "POST",
             "/api/v1/inference",
-            json={
-                "request_id": request_id,
-                "model": self.config.model_id,
-                "prompt": prompt,
-                "max_tokens": max_tokens,
-                "temperature": temperature,
-                "timeout_seconds": timeout_seconds,
-            },
+            json=self._inference_request_body(
+                prompt,
+                request_id=request_id,
+                model_id=self.config.model_id,
+                timeout_seconds=timeout_seconds,
+                max_tokens=max_tokens,
+                temperature=temperature,
+                response_format=response_format,
+            ),
         )
         return payload, self._validate_job_payload(payload, request_id)
 
@@ -658,6 +683,7 @@ class RemoteGpuRuntimeAdapter:
         prompt: str,
         *,
         timeout_seconds: float | None,
+        response_format: dict[str, Any] | str | None = None,
     ) -> Iterator[str]:
         request_id = str(uuid4())
         started_at = datetime.now(UTC).isoformat()
@@ -701,6 +727,7 @@ class RemoteGpuRuntimeAdapter:
                 timeout_seconds=math.ceil(request_timeout),
                 max_tokens=self.config.max_tokens,
                 temperature=self.config.temperature,
+                response_format=response_format,
             )
             self._active_job_id = job_id
             self._last_execution_metadata.update(
@@ -990,6 +1017,21 @@ class RemoteGpuRuntimeAdapter:
     def generate(self, prompt: str, *, timeout_seconds: int | None = None) -> str:
         return "".join(
             self._stream_generate(prompt, timeout_seconds=timeout_seconds)
+        )
+
+    def generate_structured(
+        self,
+        prompt: str,
+        response_format: dict[str, Any] | str,
+        *,
+        timeout_seconds: int | None = None,
+    ) -> str:
+        return "".join(
+            self._stream_generate(
+                prompt,
+                timeout_seconds=timeout_seconds,
+                response_format=response_format,
+            )
         )
 
     def stream_generate(
