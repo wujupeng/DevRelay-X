@@ -29,6 +29,7 @@ import {
   type ThemePreference,
 } from "./settings";
 import ProjectWorkspace, { type ProjectSummary } from "./ProjectWorkspace";
+import WorkbenchView from "./workbench/WorkbenchView";
 import "./App.css";
 
 type ViewId = "projects" | "editor" | "diff" | "tasks" | "runs" | "runtime" | "evidence" | "settings";
@@ -214,7 +215,11 @@ function clampPanelWidth(value: number, min: number, max: number) {
 function App() {
   const [preferenceState, setPreferenceState] = useState(() => loadSettings());
   const { settings, error: storageError } = preferenceState;
-  const [activeView, setActiveView] = useState<ViewId>("projects");
+  const [activeView, setActiveView] = useState<ViewId>(() => {
+    const requested = new URLSearchParams(window.location.search).get("view");
+    const allowed: ViewId[] = ["projects", "editor", "diff", "tasks", "runs", "runtime", "evidence", "settings"];
+    return (requested && (allowed as string[]).includes(requested) ? requested : "projects") as ViewId;
+  });
   const [leftOpen, setLeftOpen] = useState(true);
   const [assistantOpen, setAssistantOpen] = useState(true);
   const [terminalOpen, setTerminalOpen] = useState(false);
@@ -299,7 +304,8 @@ function App() {
     setBackendDetail(result.detail);
   };
   const projectArea = activeView === "projects" || activeView === "editor" || activeView === "diff";
-  const leftPanelVisible = leftOpen && !projectArea;
+  const workbenchArea = activeView === "tasks" || activeView === "runs" || activeView === "evidence";
+  const leftPanelVisible = leftOpen && !projectArea && !workbenchArea;
 
   return (
     <div className="workbench" data-theme={activeTheme}>
@@ -458,12 +464,18 @@ function App() {
               onViewChange={setActiveView}
               onProjectStatus={setActiveProject}
             />
+          ) : workbenchArea ? (
+            <WorkbenchView
+              baseUrl={settings.backendUrl}
+              initialView={activeView as "tasks" | "runs" | "evidence"}
+              language={settings.language}
+            />
           ) : (
             <FeaturePlaceholder view={activeView} label={labels[activeView]} text={text} />
           )}
         </main>
 
-        {assistantOpen && (
+        {assistantOpen && !workbenchArea && (
           <>
             <div className="resize-handle" onPointerDown={(event) => resizePanel(event, "assistant")} role="separator" aria-orientation="vertical" />
             <aside className="assistant-panel">

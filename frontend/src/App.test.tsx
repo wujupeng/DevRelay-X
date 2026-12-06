@@ -48,13 +48,13 @@ describe("workbench shell", () => {
     mockInvoke.mockReset();
   });
 
-  it("does not fabricate project data in browser preview", async () => {
+  it("opens the data-driven workbench without fabricating project data in browser preview", async () => {
     renderWorkbench();
 
     expect(await screen.findByText(/请在 DevRelay-X 桌面应用中使用本地项目功能/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "任务" }));
-    expect(screen.getByRole("heading", { name: "任务" })).toBeInTheDocument();
-    expect(within(screen.getByRole("main")).getByText(/Agent 会话和任务执行尚未接入/)).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "任务与执行工作台" })).toBeInTheDocument();
+    expect((await screen.findAllByText(/工作台未连接后端/)).length).toBeGreaterThan(0);
   });
 
   it("loads real project files through the native IPC boundary and saves with the read hash", async () => {
