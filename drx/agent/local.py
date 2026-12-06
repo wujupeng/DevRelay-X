@@ -51,23 +51,79 @@ from drx.workspace.manager import Workspace, WorkspaceError, WorkspaceManager
 
 STRUCTURED_ACTION_PLANNING_RULES = (
     "STRUCTURED ACTION PLANNING RULES (mandatory):\n"
-    "- Before emitting actions, plan the exact target files and exactly one "
-    "operation for each; emit only the final plan.\n"
+    "- Before emitting actions, determine for EACH target file whether it "
+    "already exists: rely on the task's repository context, or use list_files "
+    "/ read_file when that context is insufficient. Emit exactly one operation "
+    "per file and only the final plan.\n"
+    "- Rule A - target file does NOT exist: you MUST use create_file with "
+    "expected_sha256=null. Do NOT use edit_file. Do NOT use write_file. "
+    "Do NOT put 64 zeros or any other fabricated SHA in place of null. "
+    "Do NOT delete a file and then create it.\n"
+    "- Rule B - target file ALREADY exists: use edit_file (preferred) or "
+    "write_file with that file's ACTUAL SHA-256 from the task context or from "
+    "a read_file result. Never fabricate or reuse another file's SHA. Do NOT "
+    "use create_file for an existing file.\n"
     "- Each file path MUST appear in at most ONE action.\n"
-    "- To modify an existing file, use edit_file (preferred) or write_file. "
-    "To create a new file, use create_file with expected_sha256=null.\n"
     "- Use delete_file ONLY when the task explicitly requires deleting a file. "
-    "Never delete a file and recreate it to bypass the one-action-per-path rule.\n"
-    "- Do not emit duplicate, repeated, exploratory, or task-unjustified actions.\n"
+    "Never delete a file and recreate it to bypass the one-action-per-path "
+    "rule.\n"
+    "- Do not emit duplicate, repeated, exploratory, or task-unjustified "
+    "actions.\n"
     "- The number of actions must not exceed the number of distinct target "
     "files.\n"
-    "- If SHA-256 values are supplied in the task context, do not call read_file "
-    "for those files.\n"
-    "- Output exactly one schema-valid JSON object; do not add a plan field; put "
-    'the final summary in "summary"; no Markdown fences or extra text.'
+    "- Never mix new-file and existing-file semantics in one action or one "
+    "example; apply Rule A and Rule B independently per path.\n"
+    "- Output exactly one schema-valid JSON object; do not add a plan field; "
+    'put the final summary in "summary"; no Markdown fences or extra text.'
 )
 
-_STRUCTURED_ACTION_EXAMPLE = {
+_EXAMPLE_EXISTING_CALCULATOR_SHA256 = (
+    "9f2c4a7e1b8d0c3f5a6e7d8c9b0a1f2e3d4c5b6a7f8091a2b3c4d5e6f7081920"
+)
+_EXAMPLE_EXISTING_TEST_SHA256 = (
+    "1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f7081920a1b2c3d4e5f60"
+)
+
+_STRUCTURED_ACTION_NEW_FILE_EXAMPLE = {
+    "actions": [
+        {
+            "tool": "create_file",
+            "arguments": {
+                "path": "calculator.py",
+                "content": (
+                    "def divide(a, b):\n"
+                    "    if b == 0:\n"
+                    '        raise ValueError("division by zero")\n'
+                    "    return a / b\n"
+                ),
+                "expected_sha256": None,
+            },
+        },
+        {
+            "tool": "create_file",
+            "arguments": {
+                "path": "test_calculator.py",
+                "content": (
+                    "import pytest\n"
+                    "from calculator import divide\n\n"
+                    "def test_normal_division():\n"
+                    "    assert divide(4, 2) == 2\n\n"
+                    "def test_divide_by_zero():\n"
+                    "    with pytest.raises(ValueError):\n"
+                    "        divide(1, 0)\n"
+                ),
+                "expected_sha256": None,
+            },
+        },
+    ],
+    "complete": True,
+    "summary": "Create the calculator module and its pytest tests.",
+}
+STRUCTURED_ACTION_NEW_FILE_EXAMPLE = json.dumps(
+    _STRUCTURED_ACTION_NEW_FILE_EXAMPLE, sort_keys=True, separators=(",", ":")
+)
+
+_STRUCTURED_ACTION_EXISTING_FILE_EXAMPLE = {
     "actions": [
         {
             "tool": "edit_file",
@@ -78,7 +134,7 @@ _STRUCTURED_ACTION_EXAMPLE = {
                     'if b == 0:\n    raise ValueError("division by zero")\n'
                     "return a / b"
                 ),
-                "expected_sha256": "0" * 64,
+                "expected_sha256": _EXAMPLE_EXISTING_CALCULATOR_SHA256,
             },
         },
         {
@@ -86,20 +142,23 @@ _STRUCTURED_ACTION_EXAMPLE = {
             "arguments": {
                 "path": "test_calculator.py",
                 "content": (
-                    "import pytest\nfrom calculator import divide\n\n\n"
+                    "import pytest\n"
+                    "from calculator import divide\n\n"
+                    "def test_normal_division():\n"
+                    "    assert divide(4, 2) == 2\n\n"
                     "def test_divide_by_zero():\n"
                     "    with pytest.raises(ValueError):\n"
                     "        divide(1, 0)\n"
                 ),
-                "expected_sha256": "0" * 64,
+                "expected_sha256": _EXAMPLE_EXISTING_TEST_SHA256,
             },
         },
     ],
     "complete": True,
-    "summary": "Fix divide-by-zero and add a regression test.",
+    "summary": "Fix divide-by-zero and extend the existing tests.",
 }
-STRUCTURED_ACTION_EXAMPLE = json.dumps(
-    _STRUCTURED_ACTION_EXAMPLE, sort_keys=True, separators=(",", ":")
+STRUCTURED_ACTION_EXISTING_FILE_EXAMPLE = json.dumps(
+    _STRUCTURED_ACTION_EXISTING_FILE_EXAMPLE, sort_keys=True, separators=(",", ":")
 )
 
 
@@ -252,9 +311,13 @@ class LocalCodingAgent:
             + CodingActionProtocol.instructions()
             + "\n\n"
             + STRUCTURED_ACTION_PLANNING_RULES
-            + "\n\nSchema-valid example JSON object "
-            "(do not wrap in Markdown):\n"
-            + STRUCTURED_ACTION_EXAMPLE
+            + "\n\nSCENARIO EXAMPLE 1 - creating NEW files "
+            "(both create_file, expected_sha256=null):\n"
+            + STRUCTURED_ACTION_NEW_FILE_EXAMPLE
+            + "\n\nSCENARIO EXAMPLE 2 - modifying EXISTING files only "
+            "(the SHA-256 values are illustrative real-format digests; "
+            "never copy them into a new-file plan):\n"
+            + STRUCTURED_ACTION_EXISTING_FILE_EXAMPLE
             + "\n\nDo not merge, push, deploy, or modify Git remotes. "
             "Do not access or modify any repository outside the allowed workspace. "
             "Do not fabricate test output, Git state, or evidence. "
