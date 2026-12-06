@@ -28,6 +28,7 @@ def create_database(bind: Engine = engine) -> None:
     for module_name in (
         "agent",
         "audit",
+        "event",
         "evidence",
         "gate",
         "iteration",

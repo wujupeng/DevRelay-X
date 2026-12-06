@@ -17,11 +17,13 @@ from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 
 from drx import __version__
+from drx.api_events import register_event_routes
 from drx.runtime.config import RuntimeConfig
 from drx.runtime.factory import RuntimeFactory, RuntimeUnavailableError
 from drx.runtime.interface import ModelRuntime
 
 app = FastAPI(title="DevRelay-X", version=__version__)
+register_event_routes(app)
 
 _RUNTIME_ENV = "DRX_API_RUNTIME_CONFIG"
 

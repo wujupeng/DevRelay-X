@@ -22,6 +22,7 @@ from drx.agent.config import IterationConfig, TestConfig
 from drx.agent.feedback import FailureFeedbackBuilder
 from drx.agent.iteration import IterationLoop
 from drx.agent.run import AgentRun, AgentRunResult, AgentRunState
+from drx.audit.events import EventLogger
 from drx.core.gate import GateDecision, GateEngine, GateStatus
 from drx.core.task import Task, TaskStatus, transition_task
 from drx.evidence.execution import AgentEvidence, redact_secrets
@@ -86,6 +87,7 @@ class LocalCodingAgent:
         iteration_config: IterationConfig | None = None,
         runtime_requirements: RuntimeRequirements | None = None,
         structured_actions: bool = False,
+        event_logger: EventLogger | None = None,
     ) -> None:
         self.agent_id = agent_id
         self.name = name
@@ -101,6 +103,7 @@ class LocalCodingAgent:
         self.runtime_requirements = runtime_requirements or RuntimeRequirements()
         self.feedback_builder = FailureFeedbackBuilder()
         self.structured_actions = structured_actions
+        self._events = event_logger or EventLogger()
         self._cancel_requested = threading.Event()
         self.coding_action_protocol = (
             CodingActionProtocol(
@@ -342,6 +345,18 @@ class LocalCodingAgent:
             self.iteration_config.max_iterations if self.structured_actions else 0
         )
         session.commit()
+        self._emit(
+            "run.started",
+            task_id=task_id,
+            run_id=run_id,
+            source="AUTOMATED_SCRIPT",
+            payload={
+                "state": agent_run.state.value,
+                "runtime_id": runtime_id,
+                "model": str(runtime_identity.get("model") or ""),
+                "mock": runtime_identity.get("mock"),
+            },
+        )
         checks: dict[str, bool | None | GateStatus] = {
             "G0_ENVIRONMENT": None,
             "G1_WORKSPACE": None,
@@ -590,6 +605,13 @@ class LocalCodingAgent:
             try:
                 self._authorize("tests.run", "G4_TEST", checks)
                 self._check_cancelled("G4_TEST")
+                self._emit(
+                    "test.started",
+                    task_id=task_id,
+                    run_id=run_id,
+                    source="AUTOMATED_SCRIPT",
+                    payload={"stage": "run"},
+                )
                 if self.structured_actions:
                     test_result = self.test_runner.run(
                         workspace.repository,
@@ -600,6 +622,18 @@ class LocalCodingAgent:
                 self._check_cancelled("G4_TEST")
                 runtime_metadata.setdefault("test_runs", []).append(
                     {"iteration": 0, **test_result.to_dict()}
+                )
+                self._emit(
+                    "test.completed" if test_result.passed else "test.failed",
+                    task_id=task_id,
+                    run_id=run_id,
+                    source="AUTOMATED_SCRIPT",
+                    payload={
+                        "framework": test_result.framework,
+                        "exit_code": test_result.exit_code,
+                        "passed": test_result.passed,
+                        "tests_run": test_result.tests_run,
+                    },
                 )
             except AgentRunFailure:
                 raise
@@ -714,6 +748,28 @@ class LocalCodingAgent:
                 raise AgentRunFailure(
                     "Git evidence could not be collected", gate_id="G5_GIT"
                 ) from error
+            self._emit(
+                "git.diff.created",
+                task_id=task_id,
+                run_id=run_id,
+                source="AUTOMATED_SCRIPT",
+                payload={
+                    "changed_files": list(git_evidence.changed_files),
+                    "diff_summary": git_evidence.diff_summary,
+                    "commit_created": git_evidence.commit_created,
+                },
+            )
+            if git_evidence.commit_created:
+                self._emit(
+                    "git.commit.created",
+                    task_id=task_id,
+                    run_id=run_id,
+                    source="AUTOMATED_SCRIPT",
+                    payload={
+                        "commit": git_evidence.final_head,
+                        "commit_created": True,
+                    },
+                )
             checks["G5_GIT"] = (
                 not commit_failed
                 and bool(git_evidence.changed_files)
@@ -752,6 +808,21 @@ class LocalCodingAgent:
                 )
                 task_record.status = blocked_task.status.value
             session.commit()
+            self._emit(
+                (
+                    "run.blocked"
+                    if error.state
+                    in {AgentRunState.BLOCKED, AgentRunState.CANCELLED}
+                    else "run.failed"
+                ),
+                task_id=task_id,
+                run_id=run_id,
+                source="AUTOMATED_SCRIPT",
+                payload={
+                    "state": error.state.value,
+                    "failure_reason": redact_secrets(failure_reason),
+                },
+            )
 
         ended_at = datetime.now(UTC)
         if runtime_context is not None:
@@ -902,6 +973,22 @@ class LocalCodingAgent:
                 else AgentRunState.BLOCKED
             )
             self._transition_run(session, agent_run, run_record, final_state)
+            self._emit(
+                (
+                    "run.completed"
+                    if final_state == AgentRunState.COMPLETED
+                    else "run.failed"
+                    if final_state == AgentRunState.FAILED
+                    else "run.blocked"
+                ),
+                task_id=task_id,
+                run_id=run_id,
+                source="AUTOMATED_SCRIPT",
+                payload={
+                    "state": final_state.value,
+                    "gate_decision": gate_decision.value,
+                },
+            )
 
         if gate_decision == GateDecision.FAIL and task_record.status == TaskStatus.VERIFYING:
             self._transition_task_record(task_record, TaskStatus.FAIL)
@@ -937,6 +1024,17 @@ class LocalCodingAgent:
         evidence_row.result = gate_decision.value
         evidence_row.metadata_json = evidence_json
         evidence_row.verification_digest = evidence.verification_digest
+        self._emit(
+            "evidence.created",
+            task_id=task_id,
+            run_id=run_id,
+            source="AUTOMATED_SCRIPT",
+            payload={
+                "evidence_id": evidence_row.id,
+                "result": evidence_row.result,
+                "verification_digest": evidence_row.verification_digest,
+            },
+        )
         for result in gate_results:
             session.add(
                 GateRecord(
@@ -946,6 +1044,18 @@ class LocalCodingAgent:
                     decision=result.status.value,
                     reason=result.reason,
                 )
+            )
+        for result in gate_results:
+            self._emit(
+                "gate.changed",
+                task_id=task_id,
+                run_id=run_id,
+                source="AUTOMATED_SCRIPT",
+                payload={
+                    "gate_id": result.id,
+                    "status": result.status.value,
+                    "reason": result.reason,
+                },
             )
         session.flush()
         if gate_decision == GateDecision.PASS:
@@ -1086,6 +1196,16 @@ class LocalCodingAgent:
             )
             try:
                 self._check_cancelled("G4_TEST")
+                self._emit(
+                    "test.started",
+                    task_id=task_id,
+                    run_id=run_id,
+                    source="AUTOMATED_SCRIPT",
+                    payload={
+                        "stage": "run",
+                        "iteration": iteration_loop.iteration_count,
+                    },
+                )
                 if self.structured_actions:
                     test_result = self.test_runner.run(
                         workspace.repository,
@@ -1099,6 +1219,19 @@ class LocalCodingAgent:
                         "iteration": iteration_loop.iteration_count,
                         **test_result.to_dict(),
                     }
+                )
+                self._emit(
+                    "test.completed" if test_result.passed else "test.failed",
+                    task_id=task_id,
+                    run_id=run_id,
+                    source="AUTOMATED_SCRIPT",
+                    payload={
+                        "framework": test_result.framework,
+                        "exit_code": test_result.exit_code,
+                        "passed": test_result.passed,
+                        "tests_run": test_result.tests_run,
+                        "iteration": iteration_loop.iteration_count,
+                    },
                 )
             except AgentRunFailure:
                 for record in iteration_loop.records:
@@ -1188,11 +1321,41 @@ class LocalCodingAgent:
             )
             runtime_metadata["completion_status"] = "running"
             runtime_metadata["coding_action_stage"] = "generate"
+            self._emit(
+                "model.started",
+                task_id=run_record.task_id,
+                run_id=run_id,
+                source="AI_GENERATED",
+                payload={"stage": "generate", "round": round_index},
+            )
             try:
                 output = self._generate_with_failover(current_prompt, runtime_context)
-            except (httpx.HTTPError, RuntimeError, ValueError):
+            except (httpx.HTTPError, RuntimeError, ValueError) as error:
+                self._emit(
+                    "model.failed",
+                    task_id=run_record.task_id,
+                    run_id=run_id,
+                    source="AI_GENERATED",
+                    payload={
+                        "stage": "generate",
+                        "error_classification": type(error).__name__,
+                    },
+                )
                 raise
             runtime_metadata["completion_status"] = "completed"
+            self._emit(
+                "model.completed",
+                task_id=run_record.task_id,
+                run_id=run_id,
+                source="AI_GENERATED",
+                payload={
+                    "stage": "generate",
+                    "round": round_index,
+                    "runtime": self._runtime_attempt_metadata(runtime_context.runtime)
+                    if runtime_context is not None
+                    else {},
+                },
+            )
             self._check_cancelled("G3_EXECUTION")
             self._sync_runtime_metadata(
                 runtime_context,
@@ -1305,6 +1468,18 @@ class LocalCodingAgent:
             for action in plan.actions:
                 self._check_cancelled("G3_EXECUTION")
                 self._authorize("tool.dispatch", "G3_EXECUTION", checks)
+                action_id = uuid.uuid4().hex
+                self._emit(
+                    "action.started",
+                    task_id=run_record.task_id,
+                    run_id=run_id,
+                    action_id=action_id,
+                    source="AI_GENERATED",
+                    payload={
+                        "tool": action.tool,
+                        "path": str(action.arguments.get("path", "")),
+                    },
+                )
                 try:
                     result = protocol.execute(
                         action,
@@ -1348,6 +1523,39 @@ class LocalCodingAgent:
                             "error_classification": type(error).__name__,
                         }
                     )
+                    self._emit(
+                        "action.blocked",
+                        task_id=run_record.task_id,
+                        run_id=run_id,
+                        action_id=action_id,
+                        source="AI_GENERATED",
+                        payload={
+                            "tool": action.tool,
+                            "path": str(action.arguments.get("path", "")),
+                            "error_classification": type(error).__name__,
+                        },
+                    )
+                    if action.tool in {
+                        "create_file",
+                        "write_file",
+                        "edit_file",
+                        "delete_file",
+                    }:
+                        self._emit(
+                            "file.write_rejected",
+                            task_id=run_record.task_id,
+                            run_id=run_id,
+                            action_id=action_id,
+                            source="AI_GENERATED",
+                            payload={
+                                "path": str(action.arguments.get("path", "")),
+                                "operation": "rejected",
+                                "before_sha256": None,
+                                "after_sha256": None,
+                                "action_id": action_id,
+                                "run_id": run_id,
+                            },
+                        )
                     raise AgentRunFailure(
                         "coding action failed workspace or policy validation: "
                         f"{redact_secrets(str(error))[:500]}",
@@ -1360,6 +1568,46 @@ class LocalCodingAgent:
                         "status": "applied",
                     }
                 )
+                self._emit(
+                    "action.completed",
+                    task_id=run_record.task_id,
+                    run_id=run_id,
+                    action_id=action_id,
+                    source="AI_GENERATED",
+                    payload={
+                        "tool": action.tool,
+                        "path": result.evidence.path,
+                        "status": "applied",
+                        "before_sha256": result.evidence.before_sha256 or None,
+                        "after_sha256": result.evidence.output_sha256 or None,
+                    },
+                )
+                if action.tool in {"create_file", "write_file", "edit_file"}:
+                    file_event_type = (
+                        "file.created" if action.tool == "create_file"
+                        else "file.modified"
+                    )
+                    self._emit(
+                        file_event_type,
+                        task_id=run_record.task_id,
+                        run_id=run_id,
+                        action_id=action_id,
+                        source="AI_GENERATED",
+                        payload={
+                            "path": result.evidence.path,
+                            "operation": (
+                                "created"
+                                if action.tool == "create_file"
+                                else "modified"
+                            ),
+                            "before_sha256": result.evidence.before_sha256 or None,
+                            "after_sha256": result.evidence.output_sha256 or None,
+                            "action_id": action_id,
+                            "run_id": run_id,
+                            "task_id": run_record.task_id,
+                            "diff_ref": "actions.json",
+                        },
+                    )
                 feedback_items.append(
                     {
                         "tool": action.tool,
@@ -1603,6 +1851,25 @@ class LocalCodingAgent:
         task_record: TaskRecord, next_status: TaskStatus
     ) -> None:
         ExecutionLifecycle.transition_task(task_record, next_status)
+
+    def _emit(
+        self,
+        event_type: str,
+        *,
+        task_id: str | None = None,
+        run_id: str | None = None,
+        action_id: str | None = None,
+        source: str = "AUTOMATED_SCRIPT",
+        payload: dict[str, Any] | None = None,
+    ) -> None:
+        self._events.append(
+            event_type=event_type,
+            task_id=task_id,
+            run_id=run_id,
+            action_id=action_id,
+            source=source,
+            payload=payload or {},
+        )
 
     def _authorize(
         self,
