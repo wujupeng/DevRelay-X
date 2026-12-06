@@ -49,6 +49,59 @@ from drx.runtime.scheduler import (
 )
 from drx.workspace.manager import Workspace, WorkspaceError, WorkspaceManager
 
+STRUCTURED_ACTION_PLANNING_RULES = (
+    "STRUCTURED ACTION PLANNING RULES (mandatory):\n"
+    "- Before emitting actions, plan the exact target files and exactly one "
+    "operation for each; emit only the final plan.\n"
+    "- Each file path MUST appear in at most ONE action.\n"
+    "- To modify an existing file, use edit_file (preferred) or write_file. "
+    "To create a new file, use create_file with expected_sha256=null.\n"
+    "- Use delete_file ONLY when the task explicitly requires deleting a file. "
+    "Never delete a file and recreate it to bypass the one-action-per-path rule.\n"
+    "- Do not emit duplicate, repeated, exploratory, or task-unjustified actions.\n"
+    "- The number of actions must not exceed the number of distinct target "
+    "files.\n"
+    "- If SHA-256 values are supplied in the task context, do not call read_file "
+    "for those files.\n"
+    "- Output exactly one schema-valid JSON object; do not add a plan field; put "
+    'the final summary in "summary"; no Markdown fences or extra text.'
+)
+
+_STRUCTURED_ACTION_EXAMPLE = {
+    "actions": [
+        {
+            "tool": "edit_file",
+            "arguments": {
+                "path": "calculator.py",
+                "old_string": "return a / b",
+                "new_string": (
+                    'if b == 0:\n    raise ValueError("division by zero")\n'
+                    "return a / b"
+                ),
+                "expected_sha256": "0" * 64,
+            },
+        },
+        {
+            "tool": "write_file",
+            "arguments": {
+                "path": "test_calculator.py",
+                "content": (
+                    "import pytest\nfrom calculator import divide\n\n\n"
+                    "def test_divide_by_zero():\n"
+                    "    with pytest.raises(ValueError):\n"
+                    "        divide(1, 0)\n"
+                ),
+                "expected_sha256": "0" * 64,
+            },
+        },
+    ],
+    "complete": True,
+    "summary": "Fix divide-by-zero and add a regression test.",
+}
+STRUCTURED_ACTION_EXAMPLE = json.dumps(
+    _STRUCTURED_ACTION_EXAMPLE, sort_keys=True, separators=(",", ":")
+)
+
 
 class AgentRunFailure(RuntimeError):
     def __init__(
@@ -197,6 +250,11 @@ class LocalCodingAgent:
             prefix
             + "\n"
             + CodingActionProtocol.instructions()
+            + "\n\n"
+            + STRUCTURED_ACTION_PLANNING_RULES
+            + "\n\nSchema-valid example JSON object "
+            "(do not wrap in Markdown):\n"
+            + STRUCTURED_ACTION_EXAMPLE
             + "\n\nDo not merge, push, deploy, or modify Git remotes. "
             "Do not access or modify any repository outside the allowed workspace. "
             "Do not fabricate test output, Git state, or evidence. "
